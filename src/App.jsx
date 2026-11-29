@@ -1539,7 +1539,7 @@ function Overview({
       .filter((g) => g.rsvp === "confirmed")
       .reduce((s, g) => {
         const seats = g.seats || 1;
-        return s + (g.attendingCount != null ? Math.min(g.attendingCount, seats) : seats);
+        return s + (g.attendingCount != null ? Math.max(0, Number(g.attendingCount) || 0) : seats);
       }, 0);
     const considering = guests.filter((g) => g.considering).length;
     const openTasks = vendors.reduce(
@@ -2139,18 +2139,25 @@ const GuestRow = memo(function GuestRow({
               <input
                 type="number"
                 min="0"
-                max={g.seats || 1}
                 value={attending}
                 readOnly={!canEdit}
                 onChange={(e) => setAttending(e.target.value)}
                 onBlur={() => {
-                  const n = Math.max(0, Math.min(g.seats || 1, Math.round(Number(attending) || 0)));
+                  const n = Math.max(0, Math.round(Number(attending) || 0));
                   if (n !== (g.attendingCount ?? (g.seats || 1))) updateAttending(g.id, n);
                   setAttending(n);
                 }}
                 aria-label={`כמה אישרו הגעה מתוך ${g.seats || 1}`}
-                title="כמה אנשים אישרו הגעה מתוך הרשומה"
-                className="min-h-11 w-12 rounded-lg border border-sage-200 bg-sage-50 px-1.5 py-0.5 text-center text-xs font-bold tabular-nums text-sage-700 outline-none focus:border-sage-400"
+                title={
+                  Number(attending) > (g.seats || 1)
+                    ? `אישרו ${attending} אנשים — יותר מ-${g.seats || 1} הכיסאות ברשומה`
+                    : "כמה אנשים אישרו הגעה ברשומה"
+                }
+                className={`min-h-11 w-12 rounded-lg border px-1.5 py-0.5 text-center text-xs font-bold tabular-nums outline-none transition ${
+                  Number(attending) > (g.seats || 1)
+                    ? "border-amber-300 bg-amber-50 text-amber-800 focus:border-amber-400"
+                    : "border-sage-200 bg-sage-50 text-sage-700 focus:border-sage-400"
+                }`}
               />
               <span className="text-[11px] text-slate-400">/ {g.seats || 1}</span>
             </div>
@@ -2434,16 +2441,19 @@ const GuestCard = memo(function GuestCard({
             <input
               type="number"
               min="0"
-              max={g.seats || 1}
               value={attending}
               readOnly={!canEdit}
               onChange={(e) => setAttending(e.target.value)}
               onBlur={() => {
-                const n = Math.max(0, Math.min(g.seats || 1, Math.round(Number(attending) || 0)));
+                const n = Math.max(0, Math.round(Number(attending) || 0));
                 if (n !== (g.attendingCount ?? (g.seats || 1))) updateAttending(g.id, n);
                 setAttending(n);
               }}
-              className={`${field} tabular-nums border-sage-200 bg-sage-50 font-semibold text-sage-700`}
+              className={`${field} tabular-nums font-semibold ${
+                Number(attending) > (g.seats || 1)
+                  ? "border-amber-300 bg-amber-50 text-amber-800"
+                  : "border-sage-200 bg-sage-50 text-sage-700"
+              }`}
             />
           </label>
         )}
@@ -2722,7 +2732,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       confirmedPeople: guests.reduce((s, g) => {
         if (g.rsvp !== "confirmed") return s;
         const seats = g.seats || 1;
-        return s + (g.attendingCount != null ? Math.min(g.attendingCount, seats) : seats);
+        return s + (g.attendingCount != null ? Math.max(0, Number(g.attendingCount) || 0) : seats);
       }, 0),
       maybePeople: guests.reduce(
         (s, g) => s + (g.rsvp === "maybe" ? g.seats || 1 : 0),
@@ -2736,8 +2746,8 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         const seats = g.seats || 1;
         if (g.rsvp === "declined") return s + seats;
         if (g.rsvp === "confirmed") {
-          const att = g.attendingCount != null ? Math.min(g.attendingCount, seats) : seats;
-          return s + (seats - att);
+          const att = g.attendingCount != null ? Math.max(0, Number(g.attendingCount) || 0) : seats;
+          return s + Math.max(0, seats - att);
         }
         return s;
       }, 0),
@@ -3035,12 +3045,10 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       prev.map((g) => {
         if (g.id !== id) return g;
         const n = Math.max(1, Number(seats) || 1);
-        const attendingCount =
-          g.attendingCount != null ? Math.min(g.attendingCount, n) : g.attendingCount;
         //  הקטנת מספר הכיסאות חייבת לקטום גם את השותים, אחרת נשארת רשומה
         //  עם 4 שותים ו-2 כיסאות ומחשבון האלכוהול סופר אנשים שלא קיימים.
         const drinkers = Math.min(n, Math.max(0, Number(g.drinkers) || 0));
-        return { ...g, seats: n, attendingCount, drinkers };
+        return { ...g, seats: n, drinkers };
       })
     );
   }, [setGuests]);
@@ -3065,7 +3073,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         const attendingCount =
           rsvp === "confirmed"
             ? g.attendingCount > 0
-              ? Math.min(g.attendingCount, seats)
+              ? Math.round(Number(g.attendingCount))
               : seats
             : 0;
         return { ...g, rsvp, attendingCount };
@@ -3077,8 +3085,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     setGuests((prev) =>
       prev.map((g) => {
         if (g.id !== id) return g;
-        const seats = g.seats || 1;
-        const attendingCount = Math.max(0, Math.min(seats, Math.round(Number(n) || 0)));
+        const attendingCount = Math.max(0, Math.round(Number(n) || 0));
         return { ...g, attendingCount };
       })
     );
@@ -3154,7 +3161,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
           const attendingCount =
             rsvp === "confirmed"
               ? g.attendingCount > 0
-                ? Math.min(g.attendingCount, seats)
+                ? Math.round(Number(g.attendingCount))
                 : seats
               : 0;
           return { ...g, rsvp, attendingCount };
@@ -3302,7 +3309,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       const attending =
         g.rsvp === "confirmed"
           ? g.attendingCount != null
-            ? Math.min(g.attendingCount, seats)
+            ? Math.max(0, Math.round(Number(g.attendingCount) || 0))
             : seats
           : "";
       return [

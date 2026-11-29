@@ -1211,11 +1211,11 @@ exports.commitIplanRsvpUpdates = onCall({ region: REGION }, async (request) => {
       const storedAttending = snap.get("attendingCount");
       const currentAttendingCount = currentRsvp === "confirmed"
         ? storedAttending != null && Number(storedAttending) > 0
-          ? Math.min(seats, Number(storedAttending))
+          ? Math.round(Number(storedAttending))
           : seats
         : 0;
       const expectedAttendingCount = change.fromRsvp === "confirmed"
-        ? Math.min(seats, change.fromAttendingCount || seats)
+        ? Math.round(Number(change.fromAttendingCount || seats))
         : 0;
 
       if (currentRsvp !== change.fromRsvp || currentAttendingCount !== expectedAttendingCount) {
@@ -1226,7 +1226,7 @@ exports.commitIplanRsvpUpdates = onCall({ region: REGION }, async (request) => {
       }
 
       const attendingCount = change.toRsvp === "confirmed"
-        ? Math.max(1, Math.min(seats, change.toAttendingCount))
+        ? Math.max(1, Math.min(Math.max(100, seats), Math.round(Number(change.toAttendingCount) || seats)))
         : 0;
       writes.push({
         ...change,

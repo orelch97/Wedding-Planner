@@ -747,14 +747,14 @@ export function reconcileIplan({
     const currentAttendingCount =
       currentRsvp === "confirmed"
         ? guest.attendingCount != null && Number(guest.attendingCount) > 0
-          ? Math.min(Number(guest.attendingCount), seats)
+          ? Math.round(Number(guest.attendingCount))
           : seats
         : 0;
 
     const nextRsvp = row.rsvp;
     const nextAttendingCount =
       nextRsvp === "confirmed"
-        ? Math.max(1, Math.min(seats, Number(row.attendingCount) || seats))
+        ? Math.max(1, Math.round(Number(row.attendingCount) || seats))
         : 0;
 
     const item = {
@@ -851,14 +851,14 @@ export function applyIplanUpdates(guests, approvedUpdates) {
     const currentAttendingCount =
       currentRsvp === "confirmed"
         ? g.attendingCount != null && Number(g.attendingCount) > 0
-          ? Math.min(Number(g.attendingCount), seats)
+          ? Math.round(Number(g.attendingCount))
           : seats
         : 0;
 
     const toRsvp = u.toRsvp;
     const toAttendingCount =
       toRsvp === "confirmed"
-        ? Math.max(1, Math.min(seats, Number(u.toAttendingCount) || seats))
+        ? Math.max(1, Math.round(Number(u.toAttendingCount) || seats))
         : 0;
 
     const hasNotes = typeof u.toIplanNotes === "string";

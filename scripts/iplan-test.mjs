@@ -102,7 +102,7 @@ await check("parseIplanSheetRows parses iPlan double-header export structure", (
   assert.equal(rows[3].hasResponse, false);
 });
 
-await check("reconcileIplan detects confirmed, declined, considering, and clamps attendingCount to seats", () => {
+await check("reconcileIplan detects confirmed, declined, considering, and partial attendance", () => {
   const guests = [
     { id: 1, name: "ליאור", phone: "0501112222", seats: 2, rsvp: "pending", attendingCount: null },
     { id: 2, name: "דנה", phone: "+972-52-333-4444", seats: 2, rsvp: "pending", attendingCount: null },
@@ -573,6 +573,123 @@ await check("mergeIplanRows keeps the newest breakdown when a later sync overlay
   const [merged] = mergeIplanRows(older, newer);
   assert.deepEqual(merged.breakdown, { confirmed: 1, maybe: 1, declined: 0 });
   assert.equal(merged.rsvp, "confirmed");
+});
+
+await check("reconcileIplan & applyIplanUpdates allow attendingCount greater than guest seats (e.g. 2 seats -> 4 confirmed) without modifying seats", () => {
+  const guests = [
+    {
+      id: 601,
+      name: "משפחת מור",
+      phone: "050-601-0001",
+      seats: 2,
+      category: "חברים",
+      mention: "הזמנה לזוג",
+      rsvp: "pending",
+      attendingCount: null,
+      gift: 400,
+    },
+    {
+      id: 602,
+      name: "כבר אושרו 2 ועכשיו 4",
+      phone: "050-601-0002",
+      seats: 2,
+      rsvp: "confirmed",
+      attendingCount: 2,
+    },
+    {
+      id: 603,
+      name: "כבר עודכנו ל-4 ללא שינוי",
+      phone: "050-601-0003",
+      seats: 2,
+      rsvp: "confirmed",
+      attendingCount: 4,
+    },
+    {
+      id: 604,
+      name: "יורדים מ-4 ל-3 (עדיין מעל הכיסאות)",
+      phone: "050-601-0004",
+      seats: 2,
+      rsvp: "confirmed",
+      attendingCount: 4,
+    },
+    {
+      id: 605,
+      name: "פיצול מעל הכיסאות",
+      phone: "050-601-0005",
+      seats: 2,
+      rsvp: "pending",
+      attendingCount: null,
+    },
+  ];
+
+  const rows = [
+    { name: "משפחת מור", phone: "0506010001", invited: 2, confirmed: "4" },
+    { name: "כבר אושרו 2 ועכשיו 4", phone: "0506010002", invited: 2, confirmed: "4" },
+    { name: "כבר עודכנו ל-4 ללא שינוי", phone: "0506010003", invited: 2, confirmed: "4" },
+    { name: "יורדים מ-4 ל-3 (עדיין מעל הכיסאות)", phone: "0506010004", invited: 2, confirmed: "3" },
+    { name: "פיצול מעל הכיסאות", phone: "0506010005", invited: 2, breakdown: { confirmed: 3, maybe: 1, declined: 0 } },
+  ];
+
+  const result = reconcileIplan({ guests, rows });
+  // 603 is already confirmed with 4 -> must be unchanged (no repeated notification loop)
+  assert.equal(result.unchangedCount, 1);
+  assert.equal(result.updates.length, 4);
+
+  const u601 = result.updates.find((u) => u.guestId === 601);
+  assert.equal(u601.toRsvp, "confirmed");
+  assert.equal(u601.toAttendingCount, 4);
+  assert.equal(u601.seats, 2);
+
+  const u602 = result.updates.find((u) => u.guestId === 602);
+  assert.equal(u602.fromAttendingCount, 2);
+  assert.equal(u602.toAttendingCount, 4);
+
+  const u604 = result.updates.find((u) => u.guestId === 604);
+  assert.equal(u604.fromAttendingCount, 4);
+  assert.equal(u604.toAttendingCount, 3);
+
+  const u605 = result.updates.find((u) => u.guestId === 605);
+  assert.equal(u605.toRsvp, "confirmed");
+  assert.equal(u605.toAttendingCount, 3);
+  assert.equal(u605.toIplanNotes, "⚠️ פיצול אישורים: 3 מגיעים, 1 מתלבט");
+
+  const { nextGuests, changes } = applyIplanUpdates(guests, result.updates);
+  assert.equal(changes.length, 4);
+
+  const g601 = nextGuests.find((g) => g.id === 601);
+  assert.equal(g601.rsvp, "confirmed");
+  assert.equal(g601.attendingCount, 4);
+  assert.equal(g601.seats, 2);
+  assert.equal(g601.mention, "הזמנה לזוג");
+  assert.equal(g601.gift, 400);
+
+  const g602 = nextGuests.find((g) => g.id === 602);
+  assert.equal(g602.attendingCount, 4);
+  assert.equal(g602.seats, 2);
+
+  const g604 = nextGuests.find((g) => g.id === 604);
+  assert.equal(g604.attendingCount, 3);
+  assert.equal(g604.seats, 2);
+
+  // Re-running reconcileIplan after applying must produce 0 updates (fully idempotent)
+  const afterApply = reconcileIplan({ guests: nextGuests, rows });
+  assert.equal(afterApply.updates.length, 0);
+  assert.equal(afterApply.unchangedCount, 5);
+
+  // Resetting a guest with attendingCount > seats back to unanswered must still work
+  const managed = buildIplanManagedRsvpMap([
+    { at: "2026-11-29T10:00:00.000Z", changes: [{ guestId: 601, toRsvp: "confirmed" }] },
+  ]);
+  const resetResult = reconcileIplan({
+    guests: [g601],
+    rows: [{ name: "משפחת מור", phone: "0506010001", invited: 2, rsvp: "pending", attendingCount: 0, hasResponse: false, rawStatus: "unanswered" }],
+    iplanManagedRsvp: managed,
+  });
+  assert.equal(resetResult.updates.length, 1);
+  assert.equal(resetResult.updates[0].isReset, true);
+  assert.equal(resetResult.updates[0].fromAttendingCount, 4);
+  assert.equal(resetResult.updates[0].toRsvp, "pending");
+  assert.equal(resetResult.updates[0].toAttendingCount, 0);
 });
 
 console.log(`\niPlan checks: ${passed} passed, ${failed} failed\n`);

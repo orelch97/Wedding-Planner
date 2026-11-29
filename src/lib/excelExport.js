@@ -94,10 +94,10 @@ export function buildSheets({
         category: text(g.category),
         seats,
         rsvp: RSVP_LABELS[g.rsvp] || RSVP_LABELS.pending,
-        //  בדיוק כמו במסך: כשאין ערך מפורש, כל הכיסאות נחשבים מאושרים,
-        //  והערך אף פעם לא גדול ממספר הכיסאות.
+        //  בדיוק כמו במסך: כשאין ערך מפורש, כל הכיסאות נחשבים מאושרים;
+        //  מאפשרים גם אישור של יותר מוזמנים ממספר הכיסאות ברשומה (למשל מ-iPlan).
         attendingCount:
-          g.attendingCount != null ? Math.min(num(g.attendingCount), seats) : seats,
+          g.attendingCount != null ? Math.max(0, num(g.attendingCount)) : seats,
         probablyComing: yesNo(g.probablyComing),
         considering: yesNo(g.considering),
         glatt: yesNo(g.glatt),

@@ -141,7 +141,7 @@ section("4. המרה לרשומות – עמודות לפי כותרת");
   eq('"לשקול" מסומן', guests[2].considering, true);
   eq("לא מגיעים", guests[2].rsvp, "declined");
   eq("טלפון מספרי משוחזר", guests[2].phone, "0501112233");
-  eq("מספר מאושרים לא עולה על הכיסאות", guests[4].attendingCount, 2);
+  eq("מספר מאושרים יכול לעלות על הכיסאות", guests[4].attendingCount, 5);
 }
 
 section("5. סדר עמודות שונה וכותרות חלופיות");

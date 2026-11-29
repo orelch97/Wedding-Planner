@@ -706,6 +706,14 @@ export function IplanSyncModal({
                                   : ""}
                                 {u.isReset ? " · אופס ב-iPlan" : ""}
                               </p>
+                              {u.toRsvp === "confirmed" && u.toAttendingCount > u.seats && (
+                                <p
+                                  data-testid="iplan-extra-guests-note"
+                                  className="mt-1.5 inline-flex max-w-full items-center gap-1 rounded-lg bg-amber-50 px-2 py-0.5 text-xs font-semibold leading-5 text-amber-800 ring-1 ring-amber-200"
+                                >
+                                  +{u.toAttendingCount - u.seats} מעל הכיסאות ברשומה
+                                </p>
+                              )}
                               {u.isSplitRsvp && (
                                 <p
                                   data-testid="iplan-split-note"

@@ -159,7 +159,7 @@ for (const g of SEED_GUESTS) {
     "קטגוריה": g.category ?? "",
     "כיסאות": seats,
     "אישור הגעה": RSVP_LABELS[g.rsvp] || RSVP_LABELS.pending,
-    "כמה אישרו": g.attendingCount != null ? Math.min(Math.round(g.attendingCount), seats) : seats,
+    "כמה אישרו": g.attendingCount != null ? Math.max(0, Math.round(g.attendingCount)) : seats,
     "כנראה יבוא": yesNo(g.probablyComing),
     "לשקול": yesNo(g.considering),
     "גלאט": yesNo(g.glatt),

@@ -827,3 +827,116 @@ test("ActivityBell collapses large update batches by default, expands on click, 
   await popover.getByTestId("activity-clear-all-btn").click();
   await expect(popover).toContainText("אין התראות חדשות על עדכוני אישורי הגעה.");
 });
+
+test("iPlan RSVP approval supports attendingCount greater than seats (e.g. 2 seats -> 4 confirmed) end-to-end", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "chromium-mobile", "The iPlan review is opened from the desktop-only bell.");
+  test.setTimeout(120_000);
+  await signUpIplanOwner(page, "iplan-over-seats");
+  await navigateTo(page, "guests");
+
+  await page.evaluate(async () => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    await store.cloudSeed(wedding.id, {
+      guests: [{
+        id: 970,
+        name: "משפחת מור",
+        phone: "050-970-1234",
+        category: "חברים",
+        seats: 2,
+        mention: "הזמנה מקורית לזוג",
+        rsvp: "pending",
+        attendingCount: null,
+        gift: 500,
+      }],
+    });
+  });
+
+  await expect(page.getByText("1 רשומות ברשימה")).toBeVisible({ timeout: 30_000 });
+
+  await page.evaluate(() => window.postMessage({
+    type: "WEDDING_PLANNER_IPLAN_ROWS",
+    syncedAt: new Date().toISOString(),
+    rows: [{
+      name: "משפחת מור",
+      phone: "0509701234",
+      invited: 2,
+      rsvp: "confirmed",
+      attendingCount: 4,
+      hasResponse: true,
+      rawStatus: "confirmed",
+    }],
+  }, "*"));
+
+  const modal = await openIplanModalFromBell(page);
+  const row = modal.getByTestId("iplan-update-row-970");
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("אישרו הגעה (4)");
+  await expect(row.getByTestId("iplan-extra-guests-note")).toContainText("+2 מעל הכיסאות ברשומה");
+
+  await modal.getByTestId("iplan-approve-btn").click();
+  await expect(modal).toHaveCount(0);
+
+  // Verify Firestore persisted attendingCount = 4 without changing seats (2) or any other field
+  await expect.poll(async () => page.evaluate(async () => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    const data = await store.cloudFetchAll(wedding.id, { scopes: ["guests"] });
+    const g = data.guests.find((guest) => guest.id === 970);
+    return { rsvp: g?.rsvp, attendingCount: g?.attendingCount, seats: g?.seats, mention: g?.mention, gift: g?.gift };
+  }), { timeout: 30_000 }).toEqual({
+    rsvp: "confirmed",
+    attendingCount: 4,
+    seats: 2,
+    mention: "הזמנה מקורית לזוג",
+    gift: 500,
+  });
+
+  // Verify UI input displays 4 (not clamped to 2) and RSVP summary counts 4 confirmed and 0 declined
+  const attendingInput = page.locator('table tbody input[aria-label="כמה אישרו הגעה מתוך 2"]');
+  await expect(attendingInput).toHaveValue("4");
+  const rsvpCard = page.locator('[data-tour="guests-rsvp"]');
+  await expect(rsvpCard.getByRole("button", { name: /אישרו הגעה/ })).toContainText("4");
+  await expect(rsvpCard.getByRole("button", { name: /לא מגיעים/ })).toContainText("0");
+
+  // Re-opening the iPlan modal with the same snapshot shows 0 pending updates (no re-sync loop)
+  const modalAfter = await openIplanModalFromBell(page);
+  await expect(modalAfter).toContainText("לא נמצאו הבדלים בסריקה הנוכחית");
+  await expect(modalAfter.getByTestId("iplan-approve-btn")).toBeDisabled();
+  await modalAfter.getByRole("button", { name: "סגירה" }).click();
+
+  // Subsequent iPlan update from 4 -> 3 also passes server concurrency check and persists 3
+  await page.evaluate(() => window.postMessage({
+    type: "WEDDING_PLANNER_IPLAN_ROWS",
+    syncedAt: new Date(Date.now() + 5000).toISOString(),
+    rows: [{
+      name: "משפחת מור",
+      phone: "0509701234",
+      invited: 2,
+      rsvp: "confirmed",
+      attendingCount: 3,
+      hasResponse: true,
+      rawStatus: "confirmed",
+    }],
+  }, "*"));
+
+  const modalUpdate = await openIplanModalFromBell(page);
+  const rowUpdate = modalUpdate.getByTestId("iplan-update-row-970");
+  await expect(rowUpdate).toContainText("אישרו הגעה (4)");
+  await expect(rowUpdate).toContainText("אישרו הגעה (3)");
+  await modalUpdate.getByTestId("iplan-approve-btn").click();
+  await expect(modalUpdate).toHaveCount(0);
+
+  await expect.poll(async () => page.evaluate(async () => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    const data = await store.cloudFetchAll(wedding.id, { scopes: ["guests"] });
+    const g = data.guests.find((guest) => guest.id === 970);
+    return { rsvp: g?.rsvp, attendingCount: g?.attendingCount, seats: g?.seats };
+  }), { timeout: 30_000 }).toEqual({
+    rsvp: "confirmed",
+    attendingCount: 3,
+    seats: 2,
+  });
+  await expect(attendingInput).toHaveValue("3");
+});

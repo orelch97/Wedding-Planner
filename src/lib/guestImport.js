@@ -278,7 +278,7 @@ export function rowsToGuests(rows, { categories = [] } = {}) {
     if (rsvp === "confirmed") {
       const raw = get(cells, "attendingCount");
       const n = raw !== "" ? Math.round(toNumber(raw)) : seats;
-      attendingCount = Math.max(0, Math.min(seats, n));
+      attendingCount = Math.max(0, n);
     }
 
     guests.push({

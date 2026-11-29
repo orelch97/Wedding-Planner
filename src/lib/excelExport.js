@@ -40,6 +40,13 @@ const text = (v) => (v == null ? "" : String(v));
 
 const tableCapacity = (type) => (type === "knight" ? 24 : 12);
 const guestSeats = (g) => Math.max(1, num(g?.seats) || 1);
+const seatingSeats = (g) => {
+  const base = guestSeats(g);
+  if (g?.rsvp === "confirmed" && g.attendingCount != null && num(g.attendingCount) > 0) {
+    return num(g.attendingCount);
+  }
+  return base;
+};
 
 /**
  * מחזיר את הגדרות כל הגיליונות: שם, עמודות (כותרת + מפתח + רוחב) ושורות.
@@ -157,7 +164,7 @@ export function buildSheets({
   for (const t of tables) {
     const ids = Array.isArray(t.guestIds) ? t.guestIds : [];
     const seated = ids.map((id) => guestById.get(id)).filter(Boolean);
-    const used = seated.reduce((s, g) => s + guestSeats(g), 0);
+    const used = seated.reduce((s, g) => s + seatingSeats(g), 0);
     const capacity = tableCapacity(t.type);
     const base = {
       tableId: num(t.id),
@@ -184,7 +191,7 @@ export function buildSheets({
         guestName: text(g.name),
         guestPhone: text(g.phone),
         guestCategory: text(g.category),
-        guestSeats: guestSeats(g),
+        guestSeats: seatingSeats(g),
         guestRsvp: RSVP_LABELS[g.rsvp] || RSVP_LABELS.pending,
       });
     }
@@ -201,7 +208,7 @@ export function buildSheets({
       guestName: text(g.name),
       guestPhone: text(g.phone),
       guestCategory: text(g.category),
-      guestSeats: guestSeats(g),
+      guestSeats: seatingSeats(g),
       guestRsvp: RSVP_LABELS[g.rsvp] || RSVP_LABELS.pending,
     });
   }

@@ -271,6 +271,26 @@ check(
 );
 check("שורות ללא שיבוץ מכילות שם מוזמן", unassignedRows.every((r) => str(r["שם המוזמן"]).length > 0));
 
+{
+  const customSeatingSheets = buildSheets({
+    guests: [
+      { id: 1, name: "אישרו יותר מהכיסאות", seats: 2, rsvp: "confirmed", attendingCount: 4 },
+      { id: 2, name: "אישרו פחות מהכיסאות", seats: 4, rsvp: "confirmed", attendingCount: 2 },
+    ],
+    tables: [{ id: 10, name: "שולחן בדיקה", type: "standard", guestIds: [1, 2] }],
+  });
+  const sRows = customSeatingSheets[2].rows;
+  check(
+    "גיליון סדר הושבה מחשב מקומות לפי כמה אישרו הגעה בפועל (כולל מעל ומתחת לכיסאות)",
+    sRows.length === 2 &&
+      sRows[0].guestSeats === 4 &&
+      sRows[1].guestSeats === 2 &&
+      sRows[0].used === 6 &&
+      sRows[0].free === 6,
+    JSON.stringify(sRows)
+  );
+}
+
 /* --------------------------------------------------- 6. גיליון ניהול תקציב */
 console.log("\n6. גיליון \u201eניהול תקציב\u201d");
 const B = readSheet("ניהול תקציב");

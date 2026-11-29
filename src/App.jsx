@@ -5179,9 +5179,17 @@ function Seating({ guests, tables, setTables }) {
 
   const searchTerm = search.trim();
 
-  //  אורח ששוחזר מגיבוי עלול להגיע בלי seats; בלי ברירת המחדל הוא נחשב כ-0
-  //  ומעוות את התפוסה, ובבורר השיבוץ ההשוואה מול undefined מסתירה אותו לגמרי.
-  const guestSeats = (g) => Math.max(1, Number(g?.seats) || 1);
+  //  עבור מוזמנים שאישרו הגעה, מספר המקומות בהושבה נקבע לפי מספר המאשרים בפועל
+  //  (attendingCount — גם כשהוא גדול או קטן ממספר הכיסאות המקורי ברשומה).
+  //  עבור רשומה ששובצה בעבר ושינתה סטטוס אחר כך (או רשומה ללא attendingCount),
+  //  שומרים על מספר הכיסאות ברשומה כדי שהמקומות יישארו משוריינים עד להסרה ידנית.
+  const guestSeats = (g) => {
+    const baseSeats = Math.max(1, Math.round(Number(g?.seats) || 1));
+    if (g?.rsvp === "confirmed" && g.attendingCount != null && Number(g.attendingCount) > 0) {
+      return Math.round(Number(g.attendingCount));
+    }
+    return baseSeats;
+  };
 
   //  כל מוזמן שמשובץ תופס מקום, גם אם ה-RSVP שלו השתנה אחרי השיבוץ.
   const seatsUsed = (t) =>
@@ -5404,7 +5412,7 @@ function Seating({ guests, tables, setTables }) {
                 <p className="mb-2 flex items-start gap-1.5 rounded-xl bg-rose-50 px-2.5 py-1.5 text-right text-[11px] leading-relaxed text-rose-700">
                   <AlertTriangle size={13} className="mt-0.5 shrink-0" />
                   <span>
-                    השולחן חורג מהקיבולת — כנראה עודכן מספר הכיסאות של מוזמן
+                    השולחן חורג מהקיבולת — כנראה עודכן מספר המגיעים של מוזמן
                     שכבר משובץ כאן. העבירו מוזמנים לשולחן אחר.
                   </span>
                 </p>
@@ -5572,7 +5580,7 @@ function Seating({ guests, tables, setTables }) {
                         <CategoryBadge category={g.category} />
                       </span>
                       <span className="flex items-center gap-2 text-xs text-slate-400">
-                        <span className="tabular-nums">{g.seats} מק'</span>
+                        <span className="tabular-nums">{guestSeats(g)} מק'</span>
                         <Plus size={16} className="text-gold-500" />
                       </span>
                     </button>

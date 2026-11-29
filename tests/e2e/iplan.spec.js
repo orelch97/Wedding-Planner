@@ -899,6 +899,26 @@ test("iPlan RSVP approval supports attendingCount greater than seats (e.g. 2 sea
   await expect(rsvpCard.getByRole("button", { name: /אישרו הגעה/ })).toContainText("4");
   await expect(rsvpCard.getByRole("button", { name: /לא מגיעים/ })).toContainText("0");
 
+  // Verify Seating ("סידור הושבה") shows 4 places (not 2) in both the picker and the table card
+  await navigateTo(page, "seating");
+  await page.getByRole("textbox", { name: "שם השולחן החדש" }).fill("שולחן בדיקת iPlan");
+  await page.locator('[data-tour="seating-add-table"]').getByRole("button").click();
+  const seatingCard = page.locator('[data-tour="seating-table-cards"] > div').filter({ hasText: "שולחן בדיקת iPlan" });
+  await seatingCard.getByRole("button", { name: "שבץ מוזמן" }).click();
+  const picker = page.getByRole("dialog", { name: /שולחן בדיקת iPlan/ });
+  const guestOption = picker.getByRole("button").filter({ hasText: "משפחת מור" });
+  await expect(guestOption).toBeVisible();
+  await expect(guestOption).toContainText("4 מק'");
+  await expect(guestOption).not.toContainText("2 מק'");
+  await guestOption.click();
+  await picker.getByRole("button", { name: "סגירת חלון השיבוץ" }).click();
+  await expect(seatingCard).toContainText("משפחת מור");
+  await expect(seatingCard).toContainText("(4)");
+  await expect(seatingCard).toContainText("תפוסה: 4/12");
+  await expect(seatingCard).toContainText("8 מקומות פנויים");
+
+  await navigateTo(page, "guests");
+
   // Re-opening the iPlan modal with the same snapshot shows 0 pending updates (no re-sync loop)
   const modalAfter = await openIplanModalFromBell(page);
   await expect(modalAfter).toContainText("לא נמצאו הבדלים בסריקה הנוכחית");

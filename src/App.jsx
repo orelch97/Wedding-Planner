@@ -1,4 +1,4 @@
-import { Component, useCallback, useEffect, useMemo, useRef, useState, memo, createContext, useContext } from "react";
+import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo, createContext, useContext } from "react";
 import { createPortal } from "react-dom";
 import {
   LayoutDashboard,
@@ -5154,6 +5154,88 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
 }
 
 /* ---- Seating arrangements ---- */
+//  עבור מוזמנים שאישרו הגעה, מספר המקומות בהושבה נקבע לפי מספר המאשרים בפועל
+//  (attendingCount — גם כשהוא גדול או קטן ממספר הכיסאות המקורי ברשומה).
+//  עבור רשומה ששובצה בעבר ושינתה סטטוס אחר כך (או רשומה ללא attendingCount),
+//  שומרים על מספר הכיסאות ברשומה כדי שהמקומות יישארו משוריינים עד להסרה ידנית.
+function seatingGuestSeats(g) {
+  const baseSeats = Math.max(1, Math.round(Number(g?.seats) || 1));
+  if (g?.rsvp === "confirmed" && g.attendingCount != null && Number(g.attendingCount) > 0) {
+    return Math.round(Number(g.attendingCount));
+  }
+  return baseSeats;
+}
+
+function SeatingCategorySelect({ value, onChange, totalSeats, categories, seatsByCategory }) {
+  const selectRef = useRef(null);
+
+  useLayoutEffect(() => {
+    const sel = selectRef.current;
+    if (!sel) return;
+
+    const supportsBaseSelect =
+      typeof CSS !== "undefined" &&
+      typeof CSS.supports === "function" &&
+      CSS.supports("appearance", "base-select");
+
+    const items = [
+      { value: "all", label: "כל הקטגוריות", count: totalSeats },
+      ...categories.map((c) => ({ value: c, label: c, count: seatsByCategory.get(c) || 0 })),
+    ];
+
+    sel.replaceChildren();
+
+    if (supportsBaseSelect) {
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.className = "seating-cat-trigger";
+      const selectedContent = document.createElement("selectedcontent");
+      trigger.appendChild(selectedContent);
+      sel.appendChild(trigger);
+    }
+
+    for (const item of items) {
+      const opt = document.createElement("option");
+      opt.value = item.value;
+      if (item.value === value) opt.selected = true;
+
+      if (supportsBaseSelect) {
+        const nameSpan = document.createElement("span");
+        nameSpan.className = "seating-cat-name";
+        nameSpan.textContent = item.label;
+
+        const space = document.createTextNode(" ");
+
+        const countSpan = document.createElement("span");
+        countSpan.className =
+          item.count > 0
+            ? "seating-cat-seats seating-cat-seats-has"
+            : "seating-cat-seats seating-cat-seats-zero";
+        countSpan.textContent = `(${item.count} מק׳)`;
+
+        opt.append(nameSpan, space, countSpan);
+      } else {
+        opt.textContent = `${item.label} (${item.count} מק׳)`;
+      }
+      sel.appendChild(opt);
+    }
+
+    sel.value = value;
+  }, [categories, seatsByCategory, totalSeats, value]);
+
+  return (
+    <select
+      ref={selectRef}
+      name="seatingCategoryFilter"
+      aria-label="סינון לפי קטגוריה"
+      onChange={(e) => onChange(e.target.value)}
+      className={`filter-select seating-cat-select sm:w-auto sm:min-w-56 sm:max-w-72 ${
+        value !== "all" ? "filter-select-active" : ""
+      }`}
+    />
+  );
+}
+
 function Seating({ guests, tables, setTables }) {
   const canEdit = useCanEdit();
   const categories = useContext(CategoriesContext);
@@ -5173,23 +5255,40 @@ function Seating({ guests, tables, setTables }) {
     () => new Set(tables.flatMap((t) => t.guestIds)),
     [tables]
   );
-  const unassigned = guests.filter(
-    (g) => g.rsvp === "confirmed" && !assignedIds.has(g.id)
+  const unassigned = useMemo(
+    () => guests.filter((g) => g.rsvp === "confirmed" && !assignedIds.has(g.id)),
+    [guests, assignedIds]
   );
 
-  const searchTerm = search.trim();
-
-  //  עבור מוזמנים שאישרו הגעה, מספר המקומות בהושבה נקבע לפי מספר המאשרים בפועל
-  //  (attendingCount — גם כשהוא גדול או קטן ממספר הכיסאות המקורי ברשומה).
-  //  עבור רשומה ששובצה בעבר ושינתה סטטוס אחר כך (או רשומה ללא attendingCount),
-  //  שומרים על מספר הכיסאות ברשומה כדי שהמקומות יישארו משוריינים עד להסרה ידנית.
-  const guestSeats = (g) => {
-    const baseSeats = Math.max(1, Math.round(Number(g?.seats) || 1));
-    if (g?.rsvp === "confirmed" && g.attendingCount != null && Number(g.attendingCount) > 0) {
-      return Math.round(Number(g.attendingCount));
+  const { unassignedSeatsByCategory, totalUnassignedSeats, pickerCategories } = useMemo(() => {
+    const byCat = new Map();
+    let total = 0;
+    const seen = new Set(categories);
+    const extra = [];
+    for (const g of guests) {
+      const cat = g.category || "";
+      if (cat && !seen.has(cat)) {
+        seen.add(cat);
+        extra.push(cat);
+      }
     }
-    return baseSeats;
-  };
+    for (const g of unassigned) {
+      const s = seatingGuestSeats(g);
+      total += s;
+      const cat = g.category || "";
+      if (cat) {
+        byCat.set(cat, (byCat.get(cat) || 0) + s);
+      }
+    }
+    return {
+      unassignedSeatsByCategory: byCat,
+      totalUnassignedSeats: total,
+      pickerCategories: [...categories, ...extra],
+    };
+  }, [categories, guests, unassigned]);
+
+  const searchTerm = search.trim();
+  const guestSeats = seatingGuestSeats;
 
   //  כל מוזמן שמשובץ תופס מקום, גם אם ה-RSVP שלו השתנה אחרי השיבוץ.
   const seatsUsed = (t) =>
@@ -5552,19 +5651,13 @@ function Seating({ guests, tables, setTables }) {
                   className="filter-select bg-white pr-9 pl-3"
                 />
               </div>
-              <select
+              <SeatingCategorySelect
                 value={catFilter}
-                onChange={(e) => setCatFilter(e.target.value)}
-                aria-label="סינון לפי קטגוריה"
-                className={`filter-select sm:w-auto sm:max-w-56 ${catFilter !== "all" ? "filter-select-active" : ""}`}
-              >
-                <option value="all">כל הקטגוריות</option>
-                {categories.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
+                onChange={setCatFilter}
+                totalSeats={totalUnassignedSeats}
+                categories={pickerCategories}
+                seatsByCategory={unassignedSeatsByCategory}
+              />
             </div>
 
             <div className="-mx-1 min-h-0 flex-1 overflow-auto px-1">

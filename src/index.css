@@ -294,3 +294,169 @@ select,
   }
 }
 
+/* Customizable <select> (appearance: base-select) for the seating category filter:
+   separates the bold category title from the seat count badge while preserving
+   native <select> keyboard navigation, top-layer rendering, and text fallback. */
+@supports (appearance: base-select) {
+  select.seating-cat-select,
+  select.seating-cat-select::picker(select) {
+    appearance: base-select;
+  }
+
+  select.seating-cat-select {
+    display: inline-flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding-block: 0;
+  }
+
+  select.seating-cat-select .seating-cat-trigger {
+    box-sizing: border-box;
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    min-height: 44px;
+    align-self: stretch;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    background: transparent;
+    border: 0;
+    padding: 0.5rem 0;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  select.seating-cat-select selectedcontent {
+    display: flex;
+    flex: 1;
+    min-width: 0;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+
+  select.seating-cat-select selectedcontent .seating-cat-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  select.seating-cat-select::picker-icon {
+    color: #64748b;
+    transition: rotate 150ms ease;
+  }
+
+  select.seating-cat-select:open::picker-icon {
+    rotate: 180deg;
+  }
+
+  select.seating-cat-select::picker(select) {
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.875rem;
+    padding: 0.375rem;
+    box-shadow: 0 18px 38px -10px rgba(15, 23, 42, 0.22), 0 4px 12px -4px rgba(15, 23, 42, 0.08);
+    inset: auto;
+    top: calc(anchor(bottom) + 4px);
+    right: anchor(right);
+    min-width: min(max(anchor-size(width), 17.5rem), calc(100vw - 2rem));
+    max-width: calc(100vw - 2rem);
+    max-height: min(18rem, 44dvh);
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    -webkit-overflow-scrolling: touch;
+    direction: rtl;
+  }
+
+  @media (max-width: 639px) {
+    select.seating-cat-select::picker(select) {
+      width: anchor-size(width);
+      min-width: 0;
+      max-height: min(15.5rem, 38dvh);
+    }
+  }
+
+  select.seating-cat-select option {
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.625rem;
+    min-height: 40px;
+    padding: 0.5rem 0.75rem;
+    border-radius: 0.625rem;
+    font-size: 0.875rem;
+    white-space: normal;
+    cursor: pointer;
+    transition: background-color 120ms ease;
+  }
+
+  @media (pointer: coarse) {
+    select.seating-cat-select option {
+      min-height: 44px;
+      padding: 0.55rem 0.75rem;
+    }
+  }
+
+  select.seating-cat-select option + option {
+    margin-top: 2px;
+  }
+
+  select.seating-cat-select option::checkmark {
+    display: none;
+  }
+
+  select.seating-cat-select option:hover,
+  select.seating-cat-select option:focus-visible {
+    background-color: #f1f5f9;
+    outline: none;
+  }
+
+  select.seating-cat-select .seating-cat-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    white-space: normal;
+    overflow-wrap: break-word;
+    text-align: right;
+    font-weight: 700;
+    line-height: 1.35;
+    color: #0f172a;
+  }
+
+  select.seating-cat-select .seating-cat-seats {
+    flex-shrink: 0;
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.25rem;
+  }
+
+  select.seating-cat-select .seating-cat-seats-has {
+    font-weight: 600;
+    color: #065f46;
+    background-color: #ecfdf5;
+    border: 1px solid #a7f3d0;
+    border-radius: 9999px;
+    padding: 0.0625rem 0.5rem;
+  }
+
+  select.seating-cat-select .seating-cat-seats-zero {
+    font-weight: 400;
+    color: #94a3b8;
+    padding: 0.0625rem 0.25rem;
+  }
+
+  select.seating-cat-select option:checked {
+    background-color: #fef3c7;
+    box-shadow: inset 0 0 0 1px #fcd34d;
+  }
+
+  select.seating-cat-select option:checked .seating-cat-name {
+    font-weight: 800;
+    color: #78350f;
+  }
+}
+

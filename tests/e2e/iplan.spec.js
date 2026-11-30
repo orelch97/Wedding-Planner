@@ -906,11 +906,17 @@ test("iPlan RSVP approval supports attendingCount greater than seats (e.g. 2 sea
   const seatingCard = page.locator('[data-tour="seating-table-cards"] > div').filter({ hasText: "שולחן בדיקת iPlan" });
   await seatingCard.getByRole("button", { name: "שבץ מוזמן" }).click();
   const picker = page.getByRole("dialog", { name: /שולחן בדיקת iPlan/ });
+  const catSelect = picker.getByRole("combobox", { name: "סינון לפי קטגוריה" });
+  await expect(catSelect.locator('option[value="all"]')).toHaveText("כל הקטגוריות (4 מק׳)");
+  await expect(catSelect.locator('option[value="חברים"]')).toHaveText("חברים (4 מק׳)");
   const guestOption = picker.getByRole("button").filter({ hasText: "משפחת מור" });
   await expect(guestOption).toBeVisible();
   await expect(guestOption).toContainText("4 מק'");
   await expect(guestOption).not.toContainText("2 מק'");
   await guestOption.click();
+  // Immediately after assigning, the category seat counts drop to 0
+  await expect(catSelect.locator('option[value="all"]')).toHaveText("כל הקטגוריות (0 מק׳)");
+  await expect(catSelect.locator('option[value="חברים"]')).toHaveText("חברים (0 מק׳)");
   await picker.getByRole("button", { name: "סגירת חלון השיבוץ" }).click();
   await expect(seatingCard).toContainText("משפחת מור");
   await expect(seatingCard).toContainText("(4)");

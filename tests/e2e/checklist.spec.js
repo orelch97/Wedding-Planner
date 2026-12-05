@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { assertEmulatorEnvironment, signUp, uniqueIdentity, navigateTo } from "./helpers/emulator.js";
+import { assertEmulatorEnvironment, signUp, uniqueIdentity, navigateTo, openTaskDetails } from "./helpers/emulator.js";
 import { blockCloudRequests, createInviteLink, joinViaInvite } from "./helpers/sharing.js";
 
 assertEmulatorEnvironment();
@@ -94,6 +94,7 @@ test("checklist editor manages options, notes, collapse, filters and persistence
   await manager.getByRole("button", { name: "סגירה", exact: true }).click();
 
   const row = taskRow(page, "ארגון הסעות");
+  await openTaskDetails(page, "ארגון הסעות");
   await row.getByRole("combobox", { name: "קטגוריה — ארגון הסעות", exact: true }).selectOption("הסעות");
   const assignment = row.getByRole("combobox", { name: "שיוך — ארגון הסעות", exact: true });
   await assignment.selectOption({ label: "מפיק האירוע" });
@@ -118,15 +119,18 @@ test("checklist editor manages options, notes, collapse, filters and persistence
   // The dialog focuses its "new" field one frame after opening; typing earlier lands there.
   await expect(manager.getByRole("textbox", { name: "קטגוריה חדשה", exact: true })).toBeFocused();
   await manager.getByRole("textbox", { name: "שם הסעות", exact: true }).fill("תחבורה");
-  await manager.getByRole("button", { name: "שמירת הסעות", exact: true }).click();
+  await manager.getByRole("textbox", { name: "שם הסעות", exact: true }).press("Enter");
+  await expect(manager.getByRole("textbox", { name: "שם תחבורה", exact: true })).toHaveValue("תחבורה");
   await manager.getByRole("button", { name: "שיוך", exact: true }).click();
   await manager.getByRole("textbox", { name: "שם מפיק האירוע", exact: true }).fill("מפיק");
-  await manager.getByRole("button", { name: "שמירת מפיק האירוע", exact: true }).click();
+  await manager.getByRole("textbox", { name: "שם מפיק האירוע", exact: true }).blur();
+  await expect(manager.getByRole("textbox", { name: "שם מפיק", exact: true })).toHaveValue("מפיק");
   await manager.getByRole("button", { name: "סגירה", exact: true }).click();
   await waitSaved(page, "ארגון הסעות", { task: { category: "תחבורה", assignee: customKey, notes: longNotes }, options: { categories: expect.arrayContaining(["תחבורה"]), assignees: expect.arrayContaining([{ key: customKey, label: "מפיק" }]) } });
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.locator('[aria-label="מצב סנכרון: מסונכרן"]')).toBeVisible({ timeout: 30_000 });
   await navigateTo(page, "checklist");
+  await openTaskDetails(page, "ארגון הסעות");
   await expect(row.getByRole("combobox", { name: "קטגוריה — ארגון הסעות", exact: true })).toHaveValue("תחבורה");
   await expect(row.getByRole("combobox", { name: "שיוך — ארגון הסעות", exact: true })).toHaveValue(customKey);
   await expect(row.getByRole("textbox", { name: "הערות — ארגון הסעות", exact: true })).toHaveValue(longNotes);
@@ -164,6 +168,7 @@ test("checklist sharing keeps viewer notes readable and denies edits outside per
   await manager.getByRole("textbox", { name: "קטגוריה חדשה", exact: true }).fill("משותף");
   await manager.getByRole("button", { name: "הוספה", exact: true }).click();
   await manager.getByRole("button", { name: "סגירה", exact: true }).click();
+  await openTaskDetails(page, "משימה משותפת");
   await taskRow(page, "משימה משותפת").getByRole("combobox", { name: "קטגוריה — משימה משותפת", exact: true }).selectOption("משותף");
   await waitSaved(page, "משימה משותפת", { task: { category: "משותף", notes: note }, options: { categories: expect.arrayContaining(["משותף"]) } });
 
@@ -176,6 +181,7 @@ test("checklist sharing keeps viewer notes readable and denies edits outside per
     await expect(view.getByRole("button", { name: "ניהול קטגוריות ושיוך", exact: true })).toHaveCount(0);
     const row = taskRow(view, "משימה משותפת");
     await expect(row.getByRole("checkbox")).toBeDisabled();
+    await openTaskDetails(view, "משימה משותפת");
     await expect(row.getByRole("combobox", { name: "קטגוריה — משימה משותפת", exact: true })).toBeDisabled();
     await expect(row.getByLabel("תאריך יעד — משימה משותפת")).toBeDisabled();
     await row.locator("summary").click();
@@ -196,6 +202,7 @@ test("checklist sharing keeps viewer notes readable and denies edits outside per
   const editor = await joinViaInvite(browser, testInfo.project.use, editorLink, "checklist-shared-editor");
   try {
     await navigateTo(editor.page, "checklist");
+    await openTaskDetails(editor.page, "משימה משותפת");
     await taskRow(editor.page, "משימה משותפת").getByRole("textbox", { name: "הערות — משימה משותפת", exact: true }).fill("הערות שעודכנו על ידי שותף");
     await waitSaved(editor.page, "משימה משותפת", { task: { notes: "הערות שעודכנו על ידי שותף" } });
     expect(editor.cloudAttempts).toEqual([]);

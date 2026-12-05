@@ -276,7 +276,7 @@ export function authTourSteps(setMode) {
       target: '[data-tour="auth-toggle"]',
       before: () => setMode("signin"),
       title: "כבר יש לכם חשבון?",
-      body: "הכפתור מחליף בין הרשמה להתחברות. “שכחתי סיסמה” שולח קישור לאיפוס.",
+      body: "כאן עוברים בין התחברות לפתיחת חשבון. “שכחתי סיסמה” נמצא ליד שדה הסיסמה ושולח קישור לאיפוס.",
     },
   ];
 }

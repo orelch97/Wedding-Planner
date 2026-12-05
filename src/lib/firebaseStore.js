@@ -212,7 +212,7 @@ export async function saveWeddingSettings(weddingId, settings) {
       ["budgetGoal", "financeLabels"].filter((key) => key in patch).map((key) => [key, patch[key]])
     ),
     guests: Object.fromEntries(
-      ["categories", "alcohol"].filter((key) => key in patch).map((key) => [key, patch[key]])
+      ["categories", "alcohol", "guestFields"].filter((key) => key in patch).map((key) => [key, patch[key]])
     ),
     checklist: Object.fromEntries(
       ["checklistOptions"].filter((key) => key in patch).map((key) => [key, patch[key]])
@@ -397,12 +397,14 @@ export async function cloudSyncDataset(
       }
 
       const nextVersion = actualVersion + 1;
-      transaction.set(recordRef, {
+      const payload = {
         ...data,
         revision: nextVersion,
         deletedAt: null,
         updatedAt: serverTimestamp(),
-      }, { merge: true });
+      };
+      //  mergeFields replaces each listed field whole, so a cleared key inside a map (guest `custom`) really disappears.
+      transaction.set(recordRef, payload, { mergeFields: Object.keys(payload) });
       return nextVersion;
     });
     baseline.set(data.id, { ...row, _version: revision });

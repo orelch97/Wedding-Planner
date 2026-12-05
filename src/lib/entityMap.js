@@ -9,6 +9,18 @@
 
 export const CHECKLIST_ASSIGNEES = ["both", "bride", "groom"];
 
+/** Custom guest field values: only `c_…` keys with `true` or a positive whole number survive. */
+function customGuestValues(raw) {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (!/^c_[a-z0-9]{4,16}$/.test(key)) continue;
+    if (value === true) out[key] = true;
+    else if (typeof value === "number" && Number.isFinite(value) && value > 0) out[key] = Math.round(value);
+  }
+  return out;
+}
+
 /** A real calendar date in YYYY-MM-DD form (rejects e.g. 2026-02-31). */
 export function isValidIsoDate(value) {
   const text = String(value ?? "");
@@ -36,6 +48,7 @@ export const ENTITIES = {
       gift: Number(g.gift) || 0,
       attendingCount: g.attendingCount == null ? null : Number(g.attendingCount),
       iplanNotes: String(g.iplanNotes ?? ""),
+      custom: customGuestValues(g.custom),
     }),
     fromDoc: (r) => ({
       id: Number(r.id),
@@ -53,6 +66,7 @@ export const ENTITIES = {
       gift: Number(r.gift) || 0,
       attendingCount: r.attendingCount == null ? null : Number(r.attendingCount),
       iplanNotes: String(r.iplanNotes ?? ""),
+      custom: customGuestValues(r.custom),
     }),
   },
   tables: {

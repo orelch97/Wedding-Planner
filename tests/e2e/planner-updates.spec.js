@@ -1,5 +1,5 @@
 import { test, expect } from "@playwright/test";
-import { assertEmulatorEnvironment, signUp, uniqueIdentity, navigateTo } from "./helpers/emulator.js";
+import { assertEmulatorEnvironment, signUp, uniqueIdentity, navigateTo, openTaskDetails, openNavigationMenu } from "./helpers/emulator.js";
 
 assertEmulatorEnvironment();
 
@@ -44,6 +44,7 @@ test("checklist tasks get a deadline that is saved, flagged when late and editab
   await expect(form.getByLabel("תאריך יעד למשימה החדשה")).toHaveValue("");
 
   const row = page.locator('[data-tour="checklist-items"] li').filter({ hasText: "לסגור צלם" });
+  await openTaskDetails(page, "לסגור צלם");
   const due = row.getByLabel("תאריך יעד — לסגור צלם");
   await expect(due).toHaveValue(overdue);
   await expect(row.getByTestId("task-due-badge")).toHaveText("באיחור");
@@ -68,6 +69,7 @@ test("checklist tasks get a deadline that is saved, flagged when late and editab
   await expect(page.locator('[aria-label="מצב סנכרון: מסונכרן"]')).toBeVisible({ timeout: 30_000 });
   await navigateTo(page, "checklist");
   await page.getByRole("button", { name: "הסתרת שהושלמו", exact: true }).click();
+  await openTaskDetails(page, "לסגור צלם");
   await expect(page.getByLabel("תאריך יעד — לסגור צלם")).toHaveValue(overdue);
 });
 
@@ -80,6 +82,7 @@ test("a task deadline can be removed with the clear button or a silent picker re
   await navigateTo(page, "checklist");
 
   const row = page.locator('[data-tour="checklist-items"] li').filter({ hasText: "משימה עם תאריך" });
+  await openTaskDetails(page, "משימה עם תאריך");
   const due = row.getByLabel("תאריך יעד — משימה עם תאריך");
   const clear = row.getByRole("button", { name: "מחיקת תאריך היעד — משימה עם תאריך" });
   await expect(clear).toBeVisible();
@@ -127,6 +130,8 @@ test("dashboard shows confirmed guests out of invited instead of 'probably comin
   await expect(card).toContainText("2");
   await expect(card).toContainText("מתוך 5 מוזמנים · 40%");
   expect(await noHorizontalOverflow(page)).toBe(true);
+  await card.getByRole("button", { name: /מעבר למוזמנים/ }).click();
+  await expect(page.locator('[data-tour="guests-add"]')).toBeVisible();
 });
 
 test("budget payment method offers 'check' and saves it", async ({ page }) => {
@@ -161,7 +166,8 @@ test("guest filters sit in a closed panel; only 'missing mobile' stays on screen
   for (const name of ["כנראה יבוא", "לשקול", "גלאט", "שותים", "לא משובץ"]) {
     await expect(bar.getByRole("button", { name, exact: true })).toHaveCount(0);
   }
-  await expect(bar.getByRole("combobox")).toHaveCount(0);
+  // Only the sort control may sit outside the filter panel.
+  await expect(bar.locator('select:not([aria-label="מיון הרשימה"])')).toHaveCount(0);
   await expect(bar.getByRole("button", { name: /חסר נייד \(1\)/ })).toBeVisible();
   expect(await noHorizontalOverflow(page)).toBe(true);
 
@@ -178,6 +184,37 @@ test("guest filters sit in a closed panel; only 'missing mobile' stays on screen
 
   await bar.getByRole("button", { name: "נקה", exact: true }).click();
   await expect(page.getByText("מציג 2 מתוך 2 רשומות")).toBeVisible();
+});
+
+test("guest cards show the confirmed headcount, and the list can be sorted without the table", async ({ page }, testInfo) => {
+  test.setTimeout(120_000);
+  await signUp(page, uniqueIdentity("guest-pill-sort"), { readyTimeout: 60_000 });
+  await seed(page, {
+    guests: [
+      { id: 21, name: "תמר", phone: "050-300-0001", category: "חברים", seats: 2, rsvp: "confirmed", attendingCount: 4 },
+      { id: 22, name: "אבי", phone: "050-300-0002", category: "משפחה", seats: 3, rsvp: "declined" },
+    ],
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator('[aria-label="מצב סנכרון: מסונכרן"]')).toBeVisible({ timeout: 30_000 });
+  await navigateTo(page, "guests");
+  await expect(page.locator('[data-tour="guests-management"]')).not.toContainText("יובאו");
+
+  const sort = page.getByRole("combobox", { name: "מיון הרשימה" });
+  if (testInfo.project.name !== "chromium-mobile") {
+    // Wide screens show the table and sort by its headers instead.
+    await expect(sort).toBeHidden();
+    return;
+  }
+  const pills = page.getByTestId("guest-rsvp-pill");
+  await expect(pills.first()).toHaveAccessibleName("אישור הגעה: אישרו הגעה, 4 אנשים");
+  await expect(pills.nth(1)).toHaveAccessibleName("אישור הגעה: לא מגיעים");
+
+  await sort.selectOption("name:asc");
+  await expect(page.getByRole("textbox", { name: "שם האורח", exact: true }).first()).toHaveValue("אבי");
+  await sort.selectOption("");
+  await expect(page.getByRole("textbox", { name: "שם האורח", exact: true }).first()).toHaveValue("תמר");
+  expect(await noHorizontalOverflow(page)).toBe(true);
 });
 
 test("alcohol 'how much to order' is collapsed by default with the target visible", async ({ page }) => {
@@ -202,4 +239,81 @@ test("alcohol 'how much to order' is collapsed by default with the target visibl
   await expect(toggle).toContainText("סגירה");
   await expect(page.locator('[data-tour="alcohol-drinker-estimate"]')).toBeVisible();
   expect(await noHorizontalOverflow(page)).toBe(true);
+});
+
+test("seating summary counts seats and a guest moves between tables in one step", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUp(page, uniqueIdentity("seating-move"), { readyTimeout: 60_000 });
+  await seed(page, {
+    guests: [
+      { id: 31, name: "רות", phone: "050-400-0001", seats: 2, rsvp: "confirmed", attendingCount: 3 },
+      { id: 32, name: "גיל", phone: "050-400-0002", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    ],
+    tables: [
+      { id: 1, name: "שולחן א", type: "standard", guestIds: [31] },
+      { id: 2, name: "שולחן ב", type: "standard", guestIds: [] },
+    ],
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator('[aria-label="מצב סנכרון: מסונכרן"]')).toBeVisible({ timeout: 30_000 });
+  await navigateTo(page, "seating");
+
+  const summary = page.getByTestId("seating-summary");
+  await expect(summary).toContainText("5מקומות מאושרים");
+  await expect(summary).toContainText("3שובצו לשולחנות");
+  await expect(summary).toContainText("2ממתינים לשיבוץ");
+  await expect(summary).toContainText("21מקומות פנויים בשולחנות");
+
+  const move = page.getByRole("combobox", { name: "העברת רות לשולחן אחר" });
+  await move.focus();
+  await move.selectOption({ label: "שולחן ב · 12 פנויים" });
+  const cardOf = (name) => page.locator('[data-tour="seating-table-cards"] > div').filter({ has: page.getByText(name, { exact: true }) });
+  await expect(cardOf("שולחן ב")).toContainText("רות");
+  await expect(cardOf("שולחן א")).not.toContainText("רות");
+  await expect.poll(async () => (await cloud(page, "guests")).tables.find((t) => t.id === 2)?.guestIds, { timeout: 30_000 }).toEqual([31]);
+  expect(await noHorizontalOverflow(page)).toBe(true);
+});
+
+test("vendor tabs show open tasks and deleting a vendor sits at the bottom of its card", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUp(page, uniqueIdentity("vendor-tabs"), { readyTimeout: 60_000 });
+  await seed(page, {
+    vendors: [{ id: 41, name: "צלם", type: "צילום", phone: "", email: "", contractCost: 0, deposit: 0, notes: "", tasks: [
+      { id: 1, title: "חוזה", status: "todo" },
+      { id: 2, title: "מקדמה", status: "done" },
+    ] }],
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator('[aria-label="מצב סנכרון: מסונכרן"]')).toBeVisible({ timeout: 30_000 });
+  await navigateTo(page, "vendors");
+  await expect(page.getByRole("button", { name: "צלם, 1 משימות פתוחות" })).toBeVisible();
+  const details = page.locator('[data-tour="vendors-details"]');
+  const remove = details.getByRole("button", { name: "מחיקת ספק זה" });
+  await expect(remove).toBeVisible();
+  const nameBox = await details.getByRole("textbox", { name: "שם הספק" }).boundingBox();
+  const removeBox = await remove.boundingBox();
+  expect(removeBox.y).toBeGreaterThan(nameBox.y + 100);
+  await remove.click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "ביטול" }).click();
+  await expect(page.getByRole("textbox", { name: "שם הספק" })).toHaveValue("צלם");
+  expect(await noHorizontalOverflow(page)).toBe(true);
+});
+
+test("wedding deletion stays behind a closed danger section in settings", async ({ page }) => {
+  test.setTimeout(90_000);
+  await signUp(page, uniqueIdentity("danger-zone"), { readyTimeout: 60_000 });
+  await openNavigationMenu(page);
+  await page.getByRole("button", { name: "הגדרות החתונה", exact: true }).click();
+  const settings = page.getByRole("dialog", { name: "הגדרות החתונה" });
+  const toggle = settings.getByRole("button", { name: /אזור מסוכן/ });
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(settings.getByRole("button", { name: "מחיקה לצמיתות" })).toHaveCount(0);
+  await toggle.click();
+  const destroy = settings.getByRole("button", { name: "מחיקה לצמיתות" });
+  await expect(destroy).toBeDisabled();
+  await destroy.scrollIntoViewIfNeeded();
+  const footer = await settings.getByRole("button", { name: "שמירה", exact: true }).boundingBox();
+  const box = await destroy.boundingBox();
+  expect(box.y + box.height).toBeLessThanOrEqual(footer.y);
+  await settings.getByRole("button", { name: "ביטול", exact: true }).click();
 });

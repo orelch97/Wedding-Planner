@@ -365,8 +365,7 @@ test.describe("shared access: owner, editors and viewers", () => {
     await owner.getByRole("alertdialog").getByRole("button", { name: "הסרה" }).click();
     await expect(owner.getByText("החבר הוסר")).toBeVisible({ timeout: 15_000 });
     await partner.page.goto("/");
-    const existingAccount = partner.page.getByRole("button", { name: /יש לי כבר חשבון/ });
-    if (await existingAccount.count()) await existingAccount.click();
+    await partner.page.locator('[data-auth-mode="signin"]').click();
     await partner.page.getByLabel("מייל", { exact: true }).fill(partner.identity.email);
     await partner.page.getByLabel(/^סיסמה|^password/i).fill(partner.identity.password);
     await partner.page.locator('[data-tour="auth-submit"]').click();

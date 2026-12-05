@@ -193,7 +193,7 @@ function toNumber(raw) {
   return Number.isFinite(n) ? n : 0;
 }
 
-function buildIndex(headerCells) {
+function buildIndex(headerCells, reserved = []) {
   const norm = headerCells.map((c) =>
     String(c ?? "")
       .replace(/[״"'׳]/g, "")
@@ -201,7 +201,7 @@ function buildIndex(headerCells) {
       .toLowerCase()
   );
   const idx = {};
-  const taken = new Set();
+  const taken = new Set(reserved);
   //  קודם התאמה מדויקת ורק אחריה התאמה חלקית, אחרת כותרת כמו "שם הספק"
   //  הייתה יכולה לחטוף את העמודה של "שם".
   for (const pass of ["exact", "partial"]) {
@@ -238,7 +238,7 @@ function looksLikeHeader(cells) {
  * @param {{categories?: string[]}} options
  * @returns {{guests: object[], newCategories: string[], skipped: number, hasHeader: boolean}}
  */
-export function rowsToGuests(rows, { categories = [] } = {}) {
+export function rowsToGuests(rows, { categories = [], customFields = [] } = {}) {
   const clean = (rows || []).filter(
     (r) => Array.isArray(r) && r.some((c) => String(c ?? "").trim() !== "")
   );
@@ -246,8 +246,22 @@ export function rowsToGuests(rows, { categories = [] } = {}) {
     return { guests: [], newCategories: [], skipped: 0, hasHeader: false };
 
   const hasHeader = looksLikeHeader(clean[0]);
+  //  A couple's own column is matched first, by its exact name, so a built-in alias can't take it.
+  const normHeader = (c) => String(c ?? "").replace(/[״"'׳]/g, "").trim().toLowerCase();
+  const customIdx = [];
+  if (hasHeader) {
+    const used = new Set();
+    for (const field of customFields) {
+      const target = normHeader(field.label);
+      const at = clean[0].findIndex((c, i) => !used.has(i) && normHeader(c) === target);
+      if (at >= 0) {
+        used.add(at);
+        customIdx.push([field, at]);
+      }
+    }
+  }
   const idx = hasHeader
-    ? buildIndex(clean[0])
+    ? buildIndex(clean[0], customIdx.map(([, at]) => at))
     : Object.fromEntries(POSITIONAL.map((k, i) => [k, i]));
   for (const key of Object.keys(ALIASES)) if (idx[key] == null) idx[key] = -1;
 
@@ -297,6 +311,11 @@ export function rowsToGuests(rows, { categories = [] } = {}) {
       rsvp,
       attendingCount,
       gift: Math.max(0, Math.round(toNumber(get(cells, "gift")))),
+      ...(customIdx.length ? { custom: Object.fromEntries(customIdx.flatMap(([field, at]) => {
+        const raw = String(cells[at] ?? "").trim();
+        const value = field.type === "number" ? Math.max(0, Math.round(toNumber(raw))) : truthy(raw);
+        return value ? [[field.key, value]] : [];
+      })) } : {}),
     });
   }
 

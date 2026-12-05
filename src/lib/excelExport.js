@@ -61,6 +61,7 @@ export function buildSheets({
   checklistOptions = {},
   budgetGoal = 0,
   alcohol,
+  guestFields,
 } = {}) {
   const guestById = new Map(guests.map((g) => [g.id, g]));
 
@@ -74,6 +75,18 @@ export function buildSheets({
   }
 
   /* ── גיליון 1: מוזמנים ─────────────────────────────────────────────── */
+  //  Without a field configuration every built-in column is kept (older callers and backups).
+  const fieldDefs = Array.isArray(guestFields?.fields) ? guestFields.fields : null;
+  const builtinShown = (key) => !fieldDefs || fieldDefs.some((f) => f.key === key && !f.hidden && !f.deleted);
+  const customDefs = fieldDefs ? fieldDefs.filter((f) => !f.builtin && !f.hidden && !f.deleted) : [];
+  const fieldColumns = [
+    { header: "כנראה יבוא", key: "probablyComing", width: 12 },
+    { header: "לשקול", key: "considering", width: 10 },
+    { header: "גלאט", key: "glatt", width: 8 },
+    { header: "שותים", key: "drinkers", width: 10 },
+  ].filter((column) => builtinShown(column.key))
+    .map((column) => ({ ...column, header: fieldDefs?.find((f) => f.key === column.key)?.label || column.header }))
+    .concat(customDefs.map((f) => ({ header: f.label, key: f.key, width: Math.max(10, f.label.length + 4) })));
   const guestsSheet = {
     name: "מוזמנים",
     columns: [
@@ -84,17 +97,19 @@ export function buildSheets({
       { header: "כיסאות", key: "seats", width: 10 },
       { header: "אישור הגעה", key: "rsvp", width: 14 },
       { header: "כמה אישרו", key: "attendingCount", width: 12 },
-      { header: "כנראה יבוא", key: "probablyComing", width: 12 },
-      { header: "לשקול", key: "considering", width: 10 },
-      { header: "גלאט", key: "glatt", width: 8 },
-      { header: "שותים", key: "drinkers", width: 10 },
+      ...fieldColumns,
       { header: "מתנה", key: "gift", width: 12, numFmt: "#,##0" },
       { header: "שולחן", key: "table", width: 18 },
       { header: "אזכור", key: "mention", width: 30 },
     ],
     rows: guests.map((g) => {
       const seats = guestSeats(g);
+      const custom = Object.fromEntries(customDefs.map((f) => {
+        const raw = g.custom?.[f.key];
+        return [f.key, f.type === "number" ? num(raw) : yesNo(raw === true)];
+      }));
       return {
+        ...custom,
         id: num(g.id),
         name: text(g.name),
         phone: text(g.phone),
@@ -339,6 +354,7 @@ export function validateBackupPayload(data) {
     if (settings.categories != null && (!Array.isArray(settings.categories) || !settings.categories.every((value) => typeof value === "string"))) return false;
     if (settings.financeLabels != null && (!record(settings.financeLabels) || !Object.values(settings.financeLabels).every((value) => typeof value === "string"))) return false;
     if (settings.alcohol != null && (!record(settings.alcohol) || !Array.isArray(settings.alcohol.drinks) || !settings.alcohol.drinks.every(record))) return false;
+    if (settings.guestFields != null && (!record(settings.guestFields) || !Array.isArray(settings.guestFields.fields) || !settings.guestFields.fields.every(record))) return false;
     for (const key of ["partnerA", "partnerB", "countdownBackgroundUrl", "weddingDate"]) {
       if (settings[key] != null && typeof settings[key] !== "string") return false;
     }

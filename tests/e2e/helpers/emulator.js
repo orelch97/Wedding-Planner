@@ -25,8 +25,7 @@ export function uniqueIdentity(label = "test") {
 
 export async function openSignup(page) {
   await page.goto("/");
-  const signupToggle = page.locator('[data-tour="auth-toggle"]');
-  if (/להרשמה/.test(await signupToggle.innerText())) await signupToggle.click();
+  await page.locator('[data-auth-mode="signup"]').click();
 }
 
 export async function openNavigationMenu(page) {
@@ -40,6 +39,13 @@ export async function openNavigationMenu(page) {
 export async function navigateTo(page, key) {
   await openNavigationMenu(page);
   await page.locator(`[data-tour="nav-${key}"]`).click();
+}
+
+// Below lg checklist tasks are collapsed cards; on desktop the toggle is hidden and fields are always shown.
+export async function openTaskDetails(page, title) {
+  const toggle = page.getByRole("button", { name: `פרטי המשימה "${title}"`, exact: true });
+  if (!(await toggle.isVisible())) return;
+  if ((await toggle.getAttribute("aria-expanded")) !== "true") await toggle.click();
 }
 
 // The add-guest form is collapsed by default.
@@ -69,8 +75,7 @@ export async function signUp(page, identity, { weddingDate, readyTimeout = 30_00
 
 export async function signIn(page, identity) {
   await page.goto("/");
-  const login = page.getByRole("button", { name: /יש לי כבר חשבון/ });
-  if (await login.count()) await login.click();
+  await page.locator('[data-auth-mode="signin"]').click();
   await page.getByLabel("מייל", { exact: true }).fill(identity.email);
   await page.getByLabel(/^סיסמה|^password/i).fill(identity.password);
   await page.locator('[data-tour="auth-submit"]').click();

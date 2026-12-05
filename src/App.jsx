@@ -22,6 +22,11 @@ import {
   Gift,
   UserCheck,
   ChevronLeft,
+  ChevronRight,
+  ImagePlus,
+  ArrowUpDown,
+  ArrowLeftRight,
+  Check,
   X,
   Crown,
   Armchair,
@@ -62,6 +67,7 @@ import {
   UserPlus,
   Copy,
   Eye,
+  EyeOff,
   KeyRound,
   Paperclip,
   ExternalLink,
@@ -76,6 +82,7 @@ import {
   RotateCcw,
   ShieldCheck,
   SlidersHorizontal,
+  Info,
 } from "lucide-react";
 import { SEED_GUESTS, GUEST_CATEGORIES } from "./data/guestsData";
 import { SEED_TABLES, SEED_VENDORS, SEED_BUDGET, CHECKLIST_TEMPLATE, CHECKLIST_CATEGORIES } from "./data/seedData";
@@ -149,6 +156,7 @@ import {
 } from "./lib/firebaseStore";
 import AdminDashboard from "./components/AdminDashboard.jsx";
 import ChecklistOptionsManager from "./components/ChecklistOptionsManager.jsx";
+import ModalHeader, { ModalFooter, MODAL_PANEL } from "./components/ModalHeader.jsx";
 import { IplanSyncModal, ActivityBell } from "./components/IplanSyncModal.jsx";
 import { buildIplanManagedRsvpMap, mergeIplanRows, reconcileIplan, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
 import { rebaseOnLatest } from "./lib/realtimeMerge.js";
@@ -163,6 +171,17 @@ import {
 } from "./lib/backupCrypto";
 import { exportWeddingWorkbook, readWorkbookBackup, validateBackupPayload } from "./lib/excelExport";
 import { ENTITIES, isValidIsoDate } from "./lib/entityMap";
+import {
+  BUILTIN_GUEST_FIELDS,
+  MAX_CUSTOM_GUEST_FIELDS,
+  FIELD_LABEL_MAX,
+  normalizeGuestFields,
+  activeGuestFields,
+  newCustomFieldKey,
+  guestFieldValue,
+  withGuestFieldValue,
+  guestHasField,
+} from "./lib/guestFields";
 import { summarizeDrinkPurchase } from "./lib/alcoholCalculator";
 import { readGuestRows, rowsToGuests, ImportError } from "./lib/guestImport";
 import { useAccessibleModal } from "./hooks/useAccessibleModal";
@@ -289,8 +308,12 @@ function ToastHost() {
   const [toasts, setToasts] = useState([]);
   useEffect(() => {
     const listener = (ev) => {
+      //  The same message again replaces the earlier copy instead of stacking (e.g. adding several fields in a row).
       if (ev.type === "add")
-        setToasts((p) => [...p.filter((t) => t.id !== ev.toast.id), ev.toast].slice(-3));
+        setToasts((p) => [
+          ...p.filter((t) => t.id !== ev.toast.id && !(t.message === ev.toast.message && !t.action && !ev.toast.action)),
+          ev.toast,
+        ].slice(-3));
       else setToasts((p) => p.filter((t) => t.id !== ev.id));
     };
     toastListeners.add(listener);
@@ -301,13 +324,13 @@ function ToastHost() {
     success: "bg-sage-600 text-white ring-sage-500/60",
     error: "bg-rose-600 text-white ring-rose-500/60",
   };
-  const toneIcon = { info: CheckCircle2, success: CheckCircle2, error: AlertCircle };
+  const toneIcon = { info: Info, success: CheckCircle2, error: AlertCircle };
   return (
     //  z גבוה מכל המודלים (105/110): הודעת שגיאה שנפתחת מתוך פופ-אפ נבלעה
     //  מאחוריו, והמשתמש לא ראה למה הפעולה נכשלה.
-    <div className="pointer-events-none fixed inset-x-0 bottom-0 z-[200] flex flex-col items-center gap-2 px-4 pb-[calc(env(safe-area-inset-bottom)+1rem)]">
+    <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-0 z-[200] flex flex-col items-center gap-2 px-4 pb-[calc(env(safe-area-inset-bottom)+var(--toast-offset,1rem))]">
       {toasts.map((t) => {
-        const Icon = toneIcon[t.tone] || CheckCircle2;
+        const Icon = toneIcon[t.tone] || Info;
         return (
           <div
             key={t.id}
@@ -387,27 +410,17 @@ function ConfirmHost() {
         aria-labelledby="confirm-dialog-title"
         aria-describedby={req.message ? "confirm-dialog-message" : undefined}
         ref={dialogRef}
-        className="animate-fade-in-up w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl"
+        className={`${MODAL_PANEL} max-w-md`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start gap-3">
-          <span
-            className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl ${
-              danger ? "bg-rose-100 text-rose-600" : "bg-gold-100 text-gold-600"
-            }`}
-          >
-            {danger ? <Trash2 size={20} /> : <AlertCircle size={20} />}
-          </span>
-          <div className="flex-1">
-            <h3 id="confirm-dialog-title" className="font-display text-lg font-bold text-slate-800">{req.title}</h3>
-            {req.message && (
-              <p id="confirm-dialog-message" className="mt-1 whitespace-pre-line text-sm text-slate-500">
-                {req.message}
-              </p>
-            )}
-          </div>
-        </div>
-        <div className="mt-6 flex justify-start gap-2">
+        <ModalHeader
+          icon={danger ? Trash2 : AlertCircle}
+          tone={danger ? "danger" : "gold"}
+          titleId="confirm-dialog-title"
+          title={req.title}
+          subtitle={req.message ? <span id="confirm-dialog-message">{req.message}</span> : null}
+        />
+        <ModalFooter>
           <button
             ref={confirmRef}
             onClick={() => close(true)}
@@ -422,7 +435,7 @@ function ConfirmHost() {
           >
             {req.cancelLabel || "ביטול"}
           </button>
-        </div>
+        </ModalFooter>
       </div>
     </div>
   );
@@ -485,28 +498,15 @@ function PromptHost() {
         aria-labelledby="prompt-dialog-title"
         aria-describedby={req.message ? "prompt-dialog-message" : undefined}
         ref={dialogRef}
-        className="animate-fade-in-up w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl"
+        className={`${MODAL_PANEL} max-w-md`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-start gap-3">
-          <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gold-100 text-gold-600">
-            {req.type === "password" ? (
-              <KeyRound size={20} />
-            ) : req.type === "date" ? (
-              <Calendar size={20} />
-            ) : (
-              <Pencil size={20} />
-            )}
-          </span>
-          <div className="flex-1">
-            <h3 id="prompt-dialog-title" className="font-display text-lg font-bold text-slate-800">{req.title}</h3>
-            {req.message && (
-              <p id="prompt-dialog-message" className="mt-1 whitespace-pre-line text-sm text-slate-500">
-                {req.message}
-              </p>
-            )}
-          </div>
-        </div>
+        <ModalHeader
+          icon={req.type === "password" ? KeyRound : req.type === "date" ? Calendar : Pencil}
+          titleId="prompt-dialog-title"
+          title={req.title}
+          subtitle={req.message ? <span id="prompt-dialog-message">{req.message}</span> : null}
+        />
         <input
           autoFocus
           type={
@@ -516,13 +516,11 @@ function PromptHost() {
           onChange={(e) => setValue(e.target.value)}
           placeholder={req.placeholder || ""}
           dir={req.type === "password" || req.type === "date" ? "ltr" : "rtl"}
-          className="mt-5 w-full rounded-xl bg-white px-3 py-2.5 text-sm outline-none ring-1 ring-slate-200 focus:ring-gold-400"
+          aria-labelledby="prompt-dialog-title"
+          className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-base outline-none focus:border-gold-400 focus:ring-2 focus:ring-gold-200 sm:pointer-fine:text-sm"
         />
-        <div className="mt-6 flex justify-start gap-2">
-          <button
-            type="submit"
-            className="rounded-xl bg-gold-500 px-4 py-2.5 text-sm font-semibold text-slate-950 shadow-sm transition hover:bg-gold-600"
-          >
+        <ModalFooter>
+          <button type="submit" className="btn-primary">
             {req.confirmLabel || "אישור"}
           </button>
           <button
@@ -532,7 +530,7 @@ function PromptHost() {
           >
             {req.cancelLabel || "ביטול"}
           </button>
-        </div>
+        </ModalFooter>
       </form>
     </div>
   );
@@ -895,14 +893,14 @@ function CollapsibleAdd({ label, open, onToggle, panelId, toggleRef, tourId, cla
         onClick={onToggle}
         aria-expanded={open}
         aria-controls={panelId}
-        className={`group flex min-h-12 w-full items-center justify-between gap-3 rounded-2xl border-2 border-dashed px-3.5 py-2 text-start transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 ${
+        className={`group flex min-h-12 w-full items-center justify-between gap-3 rounded-2xl border px-3.5 py-2.5 text-start transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500 ${
           open
-            ? "border-gold-400 bg-gold-50 text-gold-700"
-            : "border-gold-300 bg-gold-50/50 text-gold-700 hover:border-gold-400 hover:bg-gold-50"
+            ? "border-gold-500 bg-gold-100/80 text-slate-900 shadow-xs"
+            : "border-gold-400 bg-gradient-to-l from-gold-100/95 via-gold-50 to-[#fdfaf3] text-slate-900 shadow-sm shadow-gold-500/10 hover:border-gold-500 hover:from-gold-200/80 hover:shadow-md"
         }`}
       >
         <span className="flex min-w-0 items-center gap-2.5">
-          <span className="grid h-7 w-7 shrink-0 place-items-center rounded-full bg-gold-500 text-white shadow-sm shadow-gold-500/30 transition group-hover:bg-gold-600">
+          <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl border border-gold-600 bg-gold-500 text-slate-950 shadow-sm shadow-gold-500/30 transition group-hover:bg-gold-600">
             <Plus size={16} className={`transition-transform duration-300 ${open ? "rotate-45" : ""}`} />
           </span>
           <span className="truncate text-sm font-bold">{label}</span>
@@ -960,17 +958,17 @@ function SectionTitle({ icon: Icon, title, subtitle, action }) {
 //  מציג נתונים מכל הטבלאות, ולכן אין לו משמעות בשיתוף חלקי).
 //  hidden = המסך קיים בקוד אבל אינו מוצג. להחזרתו — מחיקת השורה הזו בלבד.
 const NAV = [
-  { key: "overview", label: "דאשבורד ראשי", icon: LayoutDashboard, scope: null },
+  { key: "overview", label: "דאשבורד ראשי", short: "דאשבורד", icon: LayoutDashboard, scope: null },
   //  הצ׳קליסט יושב ראשון אחרי הדאשבורד: זו השאלה הראשונה
   //  שזוג שואל כשהוא נכנס — “מה עוד נשאר לנו?”
-  { key: "checklist", label: "צ׳קליסט", icon: ListChecks, scope: "checklist" },
-  { key: "guests", label: "מוזמנים", icon: Users, scope: "guests" },
-  { key: "alcohol", label: "חישוב אלכוהול", icon: Wine, scope: "guests" },
+  { key: "checklist", label: "צ׳קליסט", short: "צ׳קליסט", icon: ListChecks, scope: "checklist" },
+  { key: "guests", label: "מוזמנים", short: "מוזמנים", icon: Users, scope: "guests" },
+  { key: "alcohol", label: "חישוב אלכוהול", short: "אלכוהול", icon: Wine, scope: "guests" },
   //  ההושבה יושבת על אותו היקף הרשאות כמו המוזמנים (אותה טבלה בפועל),
   //  אבל היא מסך נפרד: היא נפתחת בשלב אחר של התכנון ודורשת מסך מלא.
-  { key: "seating", label: "סידור הושבה", icon: Armchair, scope: "guests" },
-  { key: "vendors", label: "ספקים", icon: Briefcase, scope: "vendors" },
-  { key: "finance", label: "ניהול תקציב", icon: Wallet, scope: "finance" },
+  { key: "seating", label: "סידור הושבה", short: "הושבה", icon: Armchair, scope: "guests" },
+  { key: "vendors", label: "ספקים", short: "ספקים", icon: Briefcase, scope: "vendors" },
+  { key: "finance", label: "ניהול תקציב", short: "תקציב", icon: Wallet, scope: "finance" },
   { key: "portal", label: "פורטל ספקים", icon: Smartphone, scope: "vendors", hidden: true },
 ];
 
@@ -1170,22 +1168,66 @@ function Sidebar({
           })}
         </nav>
 
-        <div className="mt-auto rounded-2xl bg-gradient-to-br from-sage-100 to-gold-50 p-4 text-center">
-          <Sparkles className="mx-auto mb-1 text-gold-500" size={20} />
-          <p className="text-xs font-medium text-slate-600">יום החתונה:</p>
-          <p className="text-sm font-bold text-slate-800">
-            {weddingDate
-              ? weddingDate.toLocaleDateString("he-IL", {
-                  day: "numeric",
-                  month: "long",
-                  year: "numeric",
-                })
-              : "טרם נקבע"}
+        <div className="mt-auto flex items-center gap-2.5 rounded-xl bg-linen-50 px-3 py-2.5 ring-1 ring-linen-200">
+          <Sparkles className="shrink-0 text-gold-500" size={16} />
+          <p className="min-w-0 truncate text-xs text-slate-600">
+            יום החתונה:{" "}
+            <span className="font-bold text-slate-800">
+              {weddingDate
+                ? weddingDate.toLocaleDateString("he-IL", {
+                    day: "numeric",
+                    month: "long",
+                    year: "numeric",
+                  })
+                : "טרם נקבע"}
+            </span>
           </p>
         </div>
         <ShareAppPanel />
       </aside>
     </>
+  );
+}
+
+//  The phone tab bar shows these first; screens the member can't open are replaced by the next allowed ones.
+const MOBILE_TAB_KEYS = ["overview", "guests", "seating", "finance"];
+
+function MobileTabBar({ active, navItems, onChange, onOpenMenu, menuOpen }) {
+  const preferred = MOBILE_TAB_KEYS.map((key) => navItems.find((item) => item.key === key)).filter(Boolean);
+  const tabs = [...preferred, ...navItems.filter((item) => !preferred.includes(item))].slice(0, 4);
+  const moreActive = !tabs.some((item) => item.key === active);
+  const tabClass = (isActive) =>
+    `flex h-full w-full flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-[11px] font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-300 ${
+      isActive ? "text-gold-800" : "text-slate-500 hover:text-slate-800 active:bg-linen-100"
+    }`;
+  const iconClass = (isActive) =>
+    `grid h-7 w-12 place-items-center rounded-full transition-colors ${isActive ? "bg-gold-100 text-gold-700" : ""}`;
+  return (
+    <nav
+      data-mobile-tabbar
+      aria-label="ניווט מהיר"
+      className="fixed inset-x-0 bottom-0 z-[25] border-t border-linen-300/80 bg-white/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-6px_20px_rgba(15,23,42,0.06)] backdrop-blur-xl lg:hidden"
+    >
+      <ul className="mx-auto grid h-[3.75rem] max-w-xl auto-cols-fr grid-flow-col gap-1 px-2 py-1">
+        {tabs.map(({ key, short, label, icon: Icon }) => {
+          const isActive = active === key;
+          return (
+            <li key={key} className="min-w-0">
+              <button type="button" onClick={() => onChange(key)} aria-current={isActive ? "page" : undefined} className={tabClass(isActive)}>
+                <span className={iconClass(isActive)}><Icon size={20} strokeWidth={isActive ? 2.25 : 1.9} /></span>
+                <span className="max-w-full truncate">{short || label}</span>
+              </button>
+            </li>
+          );
+        })}
+        <li className="min-w-0">
+          <button type="button" onClick={onOpenMenu} aria-label="עוד – פתיחת תפריט הניווט" aria-haspopup="dialog" aria-expanded={menuOpen} className={tabClass(moreActive)}>
+            <span className={iconClass(moreActive)}><Menu size={20} strokeWidth={moreActive ? 2.25 : 1.9} /></span>
+            <span>עוד</span>
+          </button>
+        </li>
+      </ul>
+    </nav>
   );
 }
 
@@ -1238,18 +1280,16 @@ function ShareAppPanel() {
   }
 
   return (
-    <div className="rounded-2xl bg-gold-50/70 p-3 ring-1 ring-gold-200">
-      <p className="mb-2 text-xs font-semibold text-slate-600">שיתוף והתקנה</p>
-      <div className="flex gap-2">
-        <button type="button" onClick={shareApp} className="btn-secondary flex-1 px-2 text-xs">
-          <Share2 size={14} /> שיתוף האפליקציה
+    <div className="flex items-center gap-1 border-t border-slate-200/70 pt-2">
+      <button type="button" onClick={shareApp} className="flex min-h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl px-3 text-xs font-semibold text-slate-600 transition hover:bg-white hover:text-slate-900">
+        <Share2 size={16} className="shrink-0 text-gold-600" />
+        <span className="truncate">שיתוף האפליקציה</span>
+      </button>
+      {installPrompt && (
+        <button type="button" onClick={installApp} className="flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold text-gold-800 transition hover:bg-gold-50">
+          <Smartphone size={16} /> התקנה
         </button>
-        {installPrompt && (
-          <button type="button" onClick={installApp} className="flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-gold-500 px-2.5 text-xs font-semibold text-slate-950 transition hover:bg-gold-600">
-            <Smartphone size={14} /> התקנה
-          </button>
-        )}
-      </div>
+      )}
     </div>
   );
 }
@@ -1258,20 +1298,40 @@ function ShareAppPanel() {
  *  OVERVIEW MODULE
  * ====================================================================== */
 
-function StatCard({ icon: Icon, label, value, sub, tone = "gold", children }) {
+function StatCard({ icon: Icon, label, value, sub, tone = "gold", onClick, actionLabel, children }) {
   const ring = {
     gold: "from-gold-400/20 to-gold-600/10",
     sage: "from-sage-300/20 to-sage-500/10",
     rose: "from-rose-300/20 to-rose-500/10",
   };
   return (
-    <Card className="relative overflow-hidden">
+    <Card
+      className={`relative overflow-hidden ${
+        onClick
+          ? "group transition duration-200 hover:-translate-y-0.5 hover:shadow-[0_14px_40px_-15px_rgba(51,65,85,0.35)] hover:ring-1 hover:ring-gold-300 focus-within:ring-2 focus-within:ring-gold-400"
+          : ""
+      }`}
+    >
+      {/*  A stretched button keeps the card a plain div, so its text stays readable as one block.  */}
+      {onClick && (
+        <button
+          type="button"
+          onClick={onClick}
+          aria-label={`${label}: ${value} – ${actionLabel}`}
+          className="absolute inset-0 z-10 rounded-[inherit] focus-visible:outline-none"
+        />
+      )}
       <div
         className={`pointer-events-none absolute -left-6 -top-6 h-24 w-24 rounded-full bg-gradient-to-br ${ring[tone]} blur-2xl`}
       />
       <div className="flex items-start justify-between gap-2">
         <div className="min-w-0">
-          <p className="text-[11px] font-medium leading-tight text-slate-500 sm:text-sm">{label}</p>
+          <p className="flex items-center gap-0.5 text-[11px] font-medium leading-tight text-slate-500 sm:text-sm">
+            {label}
+            {onClick && (
+              <ChevronLeft size={14} aria-hidden="true" className="shrink-0 text-slate-300 transition group-hover:-translate-x-0.5 group-hover:text-gold-600" />
+            )}
+          </p>
           {/*  סכומים כמו "‎-139,500 ₪" גלשו מהכרטיס ונחתכו ב-overflow-hidden.
               clamp מקטין את הגופן לפי רוחב המסך במקום לחתוך ספרות.  */}
           <p className="mt-0.5 text-[clamp(1.125rem,2.1vw,1.875rem)] font-extrabold leading-tight tracking-tight text-slate-800 sm:mt-1">
@@ -1321,6 +1381,7 @@ function EditableText({
   inputAriaLabel,
   placeholder = "",
   title = "לחצו לעריכת הכותרת",
+  subtleIcon = false,
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
@@ -1381,7 +1442,9 @@ function EditableText({
           לא רמז שהטקסט ניתן לעריכה. עכשיו הוא עמום וגלוי תמיד.  */}
       <Pencil
         size={12}
-        className="shrink-0 opacity-40 transition group-hover:opacity-70"
+        className={`shrink-0 transition ${
+          subtleIcon ? "opacity-0 group-hover:opacity-60 group-focus-visible:opacity-60" : "opacity-40 group-hover:opacity-70"
+        }`}
       />
     </button>
   );
@@ -1421,11 +1484,11 @@ function Countdown({
   const backgroundInputRef = useRef(null);
   const [backgroundBusy, setBackgroundBusy] = useState(false);
   const { days, hours, minutes, seconds } = useCountdown(date ?? WEDDING_DATE);
+  //  A ticking seconds box months ahead only adds motion; it returns for the final week.
   const countItems = [
-    { label: "ימים", value: days },
     { label: "שעות", value: hours },
     { label: "דקות", value: minutes },
-    { label: "שניות", value: seconds },
+    ...(days < 7 ? [{ label: "שניות", value: seconds }] : []),
   ];
   //  פרטי היסוד של החתונה נקבעים פעם אחת. מציגים קיצור דרך להגדרות רק כל עוד
   //  משהו חסר, כדי שחתונה חדשה לא תהיה מסך ללא מוצא — ואחר כך הוא נעלם.
@@ -1447,16 +1510,20 @@ function Countdown({
         </Badge>
         <CoupleNames couple={couple} />
         {date ? (
-          <div className="grid w-full max-w-md grid-cols-4 gap-2 sm:flex sm:w-auto sm:max-w-none sm:flex-wrap sm:justify-center sm:gap-3">
+          <div className="flex items-stretch justify-center gap-2 sm:gap-3">
+            <div className="flex min-w-[5rem] flex-col justify-center rounded-2xl bg-white/15 px-3 py-3 ring-1 ring-gold-200/40 backdrop-blur-md sm:min-w-[8rem] sm:px-6">
+              <div className="text-4xl font-extrabold leading-none tabular-nums text-gold-200 sm:text-5xl">{days}</div>
+              <div className="mt-1 text-xs font-semibold text-white/80 sm:text-sm">ימים</div>
+            </div>
             {countItems.map((c) => (
               <div
                 key={c.label}
-                className="rounded-2xl bg-white/10 px-2 py-3 backdrop-blur-md ring-1 ring-white/15 sm:min-w-[78px] sm:px-4"
+                className="flex min-w-[3rem] flex-col justify-center rounded-2xl bg-white/[0.07] px-2 py-2 ring-1 ring-white/10 backdrop-blur-md sm:min-w-[4.5rem] sm:px-3"
               >
-                <div className="text-2xl font-extrabold tabular-nums text-gold-200 sm:text-3xl">
+                <div className="text-xl font-bold leading-none tabular-nums text-white/90 sm:text-2xl">
                   {String(c.value).padStart(2, "0")}
                 </div>
-                <div className="text-[11px] font-medium text-white/70 sm:text-xs">
+                <div className="mt-1 text-[11px] font-medium text-white/60 sm:text-xs">
                   {c.label}
                 </div>
               </div>
@@ -1501,10 +1568,23 @@ function Countdown({
               type="button"
               onClick={() => backgroundInputRef.current?.click()}
               disabled={backgroundBusy}
-              className="btn-secondary text-xs"
+              title={backgroundUrl ? "החלפת תמונת רקע" : undefined}
+              className={
+                backgroundUrl
+                  ? "absolute left-0 top-0 z-10 grid h-11 w-11 place-items-center rounded-full bg-white/15 text-white ring-1 ring-white/25 backdrop-blur-md transition hover:bg-white/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-300 disabled:opacity-60"
+                  : "btn-secondary text-xs"
+              }
             >
-              {backgroundBusy ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
-              {backgroundUrl ? "החלפת תמונת רקע" : "הוספת תמונת רקע"}
+              {backgroundBusy ? (
+                <Loader2 size={backgroundUrl ? 18 : 14} className="animate-spin" />
+              ) : backgroundUrl ? (
+                <ImagePlus size={18} />
+              ) : (
+                <Upload size={14} />
+              )}
+              <span className={backgroundUrl ? "sr-only" : ""}>
+                {backgroundUrl ? "החלפת תמונת רקע" : "הוספת תמונת רקע"}
+              </span>
             </button>
           </>
         )}
@@ -1529,7 +1609,11 @@ function Overview({
   dataUnavailable = false,
   backgroundUrl,
   onBackgroundChange,
+  onNavigate,
+  navKeys = [],
 }) {
+  const cardLink = (key, actionLabel) =>
+    onNavigate && navKeys.includes(key) ? { onClick: () => onNavigate(key), actionLabel } : {};
   const stats = useMemo(() => {
     const totalExpected = budget.reduce((s, b) => s + b.expected, 0);
     const totalSpent = budget.reduce((s, b) => s + b.actual, 0);
@@ -1587,8 +1671,10 @@ function Overview({
 
       {/* Summary cards */}
       {/*  שתי עמודות גם בנייד: כרטיס נתון בשורה שלמה מבזבז את מחצית הרוחב.  */}
-      <div data-tour="overview-summary" className="grid grid-cols-2 gap-2.5 sm:gap-4 xl:grid-cols-3">
+      {/*  2×2 up to wide screens, then 4 in a row — never a 3+1 layout with an orphan card.  */}
+      <div data-tour="overview-summary" className="grid grid-cols-2 gap-2.5 sm:gap-4 xl:grid-cols-4">
         <StatCard
+          {...cardLink("finance", "מעבר לניהול תקציב")}
           icon={Wallet}
           label="כמה כבר שולם"
           value={fmt(stats.totalPaid)}
@@ -1603,6 +1689,7 @@ function Overview({
         </StatCard>
 
         <StatCard
+          {...cardLink("guests", "מעבר למוזמנים")}
           icon={UserCheck}
           label="אישרו הגעה"
           value={stats.confirmed}
@@ -1613,6 +1700,7 @@ function Overview({
         </StatCard>
 
         <StatCard
+          {...cardLink("vendors", "מעבר לספקים")}
           icon={ListTodo}
           label="משימות פתוחות"
           value={stats.openTasks}
@@ -1627,6 +1715,7 @@ function Overview({
         </StatCard>
 
         <StatCard
+          {...cardLink("checklist", "מעבר לצ׳קליסט")}
           icon={ListChecks}
           label="הצ׳קליסט שלנו"
           value={`${checklistStats.done}/${checklistStats.total}`}
@@ -1717,7 +1806,7 @@ function Overview({
                 type="button"
                 onClick={() => onOpenVendor(v.id)}
                 title={`מעבר לכרטיס הספק “${v.name}”`}
-                className="flex w-full items-center justify-between rounded-2xl border border-sage-300 bg-sage-50 p-4 text-right shadow-sm transition hover:border-gold-400 hover:bg-sage-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+                className="flex w-full items-center justify-between rounded-2xl border border-linen-300 bg-linen-50 p-4 text-right shadow-sm transition hover:border-gold-400 hover:bg-linen-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
               >
                 {content}
               </button>
@@ -1809,6 +1898,63 @@ function DrinkersControl({ guest, canEdit, onChange, compact = false }) {
   );
 }
 
+const NO_GUEST_FIELDS = [];
+const ALL_BUILTIN_FIELDS_ON = { glatt: true, drinkers: true, probablyComing: true, considering: true };
+
+/*  A couple-defined field on one guest: a checkbox for yes/no, a small number box otherwise.  */
+function CustomFieldControl({ guest, field, canEdit, onChange, withLabel = false }) {
+  const value = guestFieldValue(guest, field);
+  const [draft, setDraft] = useState(String(value || ""));
+  const [seenValue, setSeenValue] = useState(value);
+  if (seenValue !== value) {
+    setSeenValue(value);
+    setDraft(String(value || ""));
+  }
+  const name = guest.name || "מוזמן";
+  if (field.type === "bool") {
+    return (
+      <label className={withLabel
+        ? `flex min-h-11 cursor-pointer items-center gap-1.5 rounded-lg px-3 py-2 text-sm font-semibold ring-1 transition sm:pointer-fine:min-h-0 sm:pointer-fine:px-2.5 sm:pointer-fine:py-1.5 sm:pointer-fine:text-xs ${value ? "bg-gold-50 text-gold-800 ring-gold-300" : "bg-white text-slate-500 ring-slate-200"}`
+        : "inline-flex h-11 w-11 cursor-pointer items-center justify-center"}>
+        <input
+          type="checkbox"
+          checked={value}
+          disabled={!canEdit}
+          onChange={() => onChange(guest.id, field, !value)}
+          aria-label={`${field.label} — ${name}`}
+          className="h-5 w-5 accent-gold-500"
+        />
+        {withLabel && field.label}
+      </label>
+    );
+  }
+  const input = (
+    <input
+      type="number"
+      min="0"
+      inputMode="numeric"
+      value={draft}
+      readOnly={!canEdit}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        const n = Math.max(0, Math.round(Number(draft) || 0));
+        if (n !== value) onChange(guest.id, field, n);
+        setDraft(n ? String(n) : "");
+      }}
+      placeholder="0"
+      aria-label={`${field.label} — ${name}`}
+      className="min-h-11 w-16 rounded-lg border border-slate-200 bg-white px-2 py-1 text-center text-sm tabular-nums outline-none focus:border-gold-400"
+    />
+  );
+  if (!withLabel) return input;
+  return (
+    <span className="flex min-h-11 items-center gap-1.5 rounded-lg bg-white px-3 py-1 text-sm font-semibold text-slate-500 ring-1 ring-slate-200">
+      {field.label}
+      {input}
+    </span>
+  );
+}
+
 const GUEST_TABLE_COLUMNS = [
   { key: "category", label: "קטגוריה" },
   { key: "mention", label: "אזכור / הערות" },
@@ -1847,17 +1993,19 @@ const DEFAULT_GUEST_SUMMARY_CARDS = ["records", "seats", "gifts"];
 //  The previous release stored a plain array and persisted its default on first visit,
 //  so a plain array equal to that old default means "never customized".
 const LEGACY_DEFAULT_GUEST_SUMMARY_CARDS = ["records", "seats", "probably", "glatt", "considering"];
-const MAX_GUEST_SUMMARY_CARDS = 5;
+const MAX_GUEST_SUMMARY_CARDS = 8;
 const guestSummaryPreference = (cards) => ({ v: 2, cards });
+//  Cards that only make sense while their guest field is shown.
+const SUMMARY_CARD_FIELD = { probably: "probablyComing", glatt: "glatt", considering: "considering", drinkers: "drinkers" };
 
-function normalizeGuestSummaryCards(stored) {
+function normalizeGuestSummaryCards(stored, extraKeys = []) {
   const legacyUntouched =
     Array.isArray(stored) &&
     stored.length === LEGACY_DEFAULT_GUEST_SUMMARY_CARDS.length &&
     stored.every((key, index) => key === LEGACY_DEFAULT_GUEST_SUMMARY_CARDS[index]);
   if (legacyUntouched) return DEFAULT_GUEST_SUMMARY_CARDS;
   if (stored && !Array.isArray(stored) && stored.v === 2) stored = stored.cards;
-  const known = new Set(GUEST_SUMMARY_CARD_OPTIONS.map(({ key }) => key));
+  const known = new Set([...GUEST_SUMMARY_CARD_OPTIONS.map(({ key }) => key), ...extraKeys]);
   const picked = [...new Set(Array.isArray(stored) ? stored : [])]
     .filter((key) => known.has(key))
     .slice(0, MAX_GUEST_SUMMARY_CARDS);
@@ -1909,6 +2057,8 @@ const GuestRow = memo(function GuestRow({
   updateAttending,
   removeGuest,
   canEdit = true,
+  customFields = NO_GUEST_FIELDS,
+  updateField,
 }) {
   // Local draft state for free-text fields so typing stays local to this row
   // (no parent re-render per keystroke). Committed to the store on blur.
@@ -2103,6 +2253,11 @@ const GuestRow = memo(function GuestRow({
           <HelpCircle size={18} className={g.considering ? "fill-rose-200" : ""} />
         </button>
       </td>}
+      {customFields.map((field) => visibleColumns[field.key] && (
+        <td key={field.key} className="px-2 py-3 text-center">
+          <CustomFieldControl guest={g} field={field} canEdit={canEdit} onChange={updateField} />
+        </td>
+      ))}
       {visibleColumns.rsvp && <td className="px-2 py-3">
         <div className="flex flex-col gap-1">
           {/*  התג מוצמד לפינת השדה ולא מתחתיו, כי גובה השורה קבוע בווירטואליזציה.  */}
@@ -2190,6 +2345,8 @@ const GuestRow = memo(function GuestRow({
   );
 });
 
+const GUEST_SORT_OPTIONS = new Set(["name:asc", "category:asc", "seats:desc", "rsvp:asc", "gift:desc"]);
+
 const GuestCard = memo(function GuestCard({
   g,
   tableLabel,
@@ -2208,6 +2365,9 @@ const GuestCard = memo(function GuestCard({
   updateAttending,
   removeGuest,
   canEdit = true,
+  fieldOn = ALL_BUILTIN_FIELDS_ON,
+  customFields = NO_GUEST_FIELDS,
+  updateField,
 }) {
   const categories = useContext(CategoriesContext);
   const [name, setName] = useState(g.name || "");
@@ -2234,9 +2394,17 @@ const GuestCard = memo(function GuestCard({
   const [open, setOpen] = useState(false);
   const rsvpKey = RSVP[g.rsvp] ? g.rsvp : "pending";
   const rsvpLabel = RSVP[rsvpKey].label;
-  const rsvpDot = { sage: "bg-sage-500", sky: "bg-sky-500", gold: "bg-gold-500", rose: "bg-rose-400" }[
-    RSVP[rsvpKey].color
-  ];
+  //  Confirmed guests may bring more or fewer people than invited seats; the closed card shows who is actually coming.
+  const headcount = rsvpKey === "confirmed" && g.attendingCount != null
+    ? Math.max(0, Number(g.attendingCount) || 0)
+    : g.seats ?? 1;
+  const rsvpPill = {
+    confirmed: { icon: Check, className: "bg-sage-50 text-sage-700 ring-sage-300" },
+    maybe: { icon: HelpCircle, className: "bg-sky-50 text-sky-700 ring-sky-200" },
+    pending: { icon: Clock, className: "bg-amber-50 text-amber-800 ring-amber-200" },
+    declined: { icon: X, className: "bg-rose-50 text-rose-700 ring-rose-200" },
+  }[rsvpKey];
+  const RsvpIcon = rsvpPill.icon;
   const splitNote = splitRsvpNoteOf(g);
 
   return (
@@ -2286,9 +2454,6 @@ const GuestCard = memo(function GuestCard({
                 </span>
               </button>
             )}
-            <span className="tabular-nums" title="כיסאות">
-              {g.seats ?? 1}
-            </span>
             {splitNote && (
               <span
                 role="img"
@@ -2301,10 +2466,15 @@ const GuestCard = memo(function GuestCard({
               </span>
             )}
             <span
-              title={rsvpLabel}
-              aria-label={`אישור הגעה: ${rsvpLabel}`}
-              className={`h-2 w-2 rounded-full ${rsvpDot}`}
-            />
+              role="img"
+              data-testid="guest-rsvp-pill"
+              title={rsvpKey === "declined" ? rsvpLabel : `${rsvpLabel} · ${headcount} אנשים`}
+              aria-label={rsvpKey === "declined" ? `אישור הגעה: ${rsvpLabel}` : `אישור הגעה: ${rsvpLabel}, ${headcount} אנשים`}
+              className={`inline-flex min-w-[2.75rem] items-center justify-center gap-1 rounded-full px-2 py-1 text-xs font-bold tabular-nums ring-1 ring-inset ${rsvpPill.className}`}
+            >
+              <RsvpIcon size={12} strokeWidth={2.75} aria-hidden="true" />
+              {rsvpKey === "declined" ? "לא" : headcount}
+            </span>
           </span>
         )}
         <button
@@ -2460,7 +2630,7 @@ const GuestCard = memo(function GuestCard({
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <button
+        {fieldOn.probablyComing && <button
           onClick={() => toggleFlag(g.id, "probablyComing")}
           disabled={!canEdit}
           aria-pressed={!!g.probablyComing}
@@ -2471,8 +2641,8 @@ const GuestCard = memo(function GuestCard({
           }`}
         >
           {g.probablyComing ? <CheckCircle2 size={16} /> : <Circle size={16} />} כנראה יבוא
-        </button>
-        <button
+        </button>}
+        {fieldOn.considering && <button
           onClick={() => toggleFlag(g.id, "considering")}
           disabled={!canEdit}
           aria-pressed={!!g.considering}
@@ -2483,8 +2653,8 @@ const GuestCard = memo(function GuestCard({
           }`}
         >
           <HelpCircle size={16} className={g.considering ? "fill-rose-200" : ""} /> לשקול
-        </button>
-        <button
+        </button>}
+        {fieldOn.glatt && <button
           onClick={() => toggleFlag(g.id, "glatt")}
           disabled={!canEdit}
           aria-pressed={!!g.glatt}
@@ -2495,15 +2665,18 @@ const GuestCard = memo(function GuestCard({
           }`}
         >
           <UtensilsCrossed size={16} /> גלאט
-        </button>
-        <span className="flex min-h-11 items-center gap-1.5 rounded-lg bg-white px-3 py-2 text-sm font-semibold text-slate-500 ring-1 ring-slate-200 sm:pointer-fine:min-h-0 sm:pointer-fine:px-2.5 sm:pointer-fine:py-1.5 sm:pointer-fine:text-xs">
+        </button>}
+        {fieldOn.drinkers && <span className="flex min-h-11 items-center gap-1.5 rounded-lg bg-white px-3 py-2 text-sm font-semibold text-slate-500 ring-1 ring-slate-200 sm:pointer-fine:min-h-0 sm:pointer-fine:px-2.5 sm:pointer-fine:py-1.5 sm:pointer-fine:text-xs">
           <Wine size={16} /> שותים
           <DrinkersControl
             guest={g}
             canEdit={canEdit}
             onChange={(n) => updateDrinkers(g.id, n)}
           />
-        </span>
+        </span>}
+        {customFields.map((field) => (
+          <CustomFieldControl key={field.key} guest={g} field={field} canEdit={canEdit} onChange={updateField} withLabel />
+        ))}
         {tableLabel && (
           <span className="flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-500">
             <Armchair size={14} /> {tableLabel}
@@ -2516,7 +2689,13 @@ const GuestCard = memo(function GuestCard({
   );
 });
 
-function Guests({ guests, setGuests, tables, setTables, categories, setCategories, dataLoading = false, dataUnavailable = false }) {
+const DEFAULT_GUEST_FIELDS_CONFIG = normalizeGuestFields(null);
+const csvCell = (value) => {
+  const s = String(value ?? "");
+  return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+};
+
+function Guests({ guests, setGuests, tables, setTables, categories, setCategories, guestFields = DEFAULT_GUEST_FIELDS_CONFIG, setGuestFields, dataLoading = false, dataUnavailable = false }) {
   const canEdit = useCanEdit();
   const fileRef = useRef(null);
   const addGuestFormRef = useRef(null);
@@ -2532,29 +2711,59 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     "guestTableColumns",
     DEFAULT_GUEST_TABLE_COLUMNS
   );
-  const visibleColumns = useMemo(
-    () => Object.fromEntries(
-      GUEST_TABLE_COLUMNS.map(({ key }) => [
-        key,
-        storedGuestColumns?.[key] ?? DEFAULT_GUEST_TABLE_COLUMNS[key],
-      ])
-    ),
-    [storedGuestColumns]
+  const activeFields = useMemo(() => activeGuestFields(guestFields), [guestFields]);
+  const fieldOn = useMemo(
+    () => Object.fromEntries(BUILTIN_GUEST_FIELDS.map((f) => [f.key, activeFields.some((a) => a.key === f.key)])),
+    [activeFields]
   );
-  const visibleColumnCount = GUEST_TABLE_COLUMNS.filter(({ key }) => visibleColumns[key]).length;
+  const customFields = useMemo(() => activeFields.filter((f) => !f.builtin), [activeFields]);
+  const tableColumns = useMemo(
+    () => [
+      ...GUEST_TABLE_COLUMNS.filter(({ key }) => !(key in fieldOn) || fieldOn[key]),
+      ...customFields.map(({ key, label }) => ({ key, label })),
+    ],
+    [fieldOn, customFields]
+  );
+  const visibleColumns = useMemo(
+    () => ({
+      ...Object.fromEntries(
+        GUEST_TABLE_COLUMNS.map(({ key }) => [
+          key,
+          (!(key in fieldOn) || fieldOn[key]) && (storedGuestColumns?.[key] ?? DEFAULT_GUEST_TABLE_COLUMNS[key]),
+        ])
+      ),
+      ...Object.fromEntries(customFields.map(({ key }) => [key, storedGuestColumns?.[key] ?? true])),
+    }),
+    [storedGuestColumns, fieldOn, customFields]
+  );
+  const visibleColumnCount = tableColumns.filter(({ key }) => visibleColumns[key]).length;
   const tableColumnCount = 5 + visibleColumnCount;
   const [storedSummaryCards, setStoredSummaryCards] = usePersistentState(
     "guestSummaryCards",
     guestSummaryPreference(DEFAULT_GUEST_SUMMARY_CARDS)
   );
+  const summaryOptions = useMemo(
+    () => [
+      ...GUEST_SUMMARY_CARD_OPTIONS.filter(({ key }) => !SUMMARY_CARD_FIELD[key] || fieldOn[SUMMARY_CARD_FIELD[key]]),
+      ...customFields.map((f) => ({ key: `f:${f.key}`, label: f.label })),
+    ],
+    [fieldOn, customFields]
+  );
+  const summaryExtraKeys = useMemo(() => customFields.map((f) => `f:${f.key}`), [customFields]);
+  //  Cards of hidden fields don't take a slot; with nothing left to show, fall back to the defaults.
+  const visibleSummaryKeys = useCallback((keys) => {
+    const shown = keys.filter((key) => summaryOptions.some((option) => option.key === key));
+    return shown.length ? shown : DEFAULT_GUEST_SUMMARY_CARDS;
+  }, [summaryOptions]);
   const summaryCardKeys = useMemo(
-    () => normalizeGuestSummaryCards(storedSummaryCards),
-    [storedSummaryCards]
+    () => visibleSummaryKeys(normalizeGuestSummaryCards(storedSummaryCards, summaryExtraKeys)),
+    [storedSummaryCards, summaryExtraKeys, visibleSummaryKeys]
   );
   const [summaryEditorOpen, setSummaryEditorOpen] = useState(false);
+  const [fieldsManagerOpen, setFieldsManagerOpen] = useState(false);
   const toggleSummaryCard = (key) => {
     setStoredSummaryCards((previous) => {
-      const current = normalizeGuestSummaryCards(previous);
+      const current = visibleSummaryKeys(normalizeGuestSummaryCards(previous, summaryExtraKeys));
       if (current.includes(key)) {
         return guestSummaryPreference(current.length > 1 ? current.filter((k) => k !== key) : current);
       }
@@ -2574,6 +2783,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     glatt: false,
     drinkers: false,
   });
+  const [formCustom, setFormCustom] = useState({});
   const [filters, setFilters] = useState({
     search: "",
     category: "all",
@@ -2585,20 +2795,23 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     onlyUnassigned: false,
     onlyDuplicatePhones: false,
     onlyMissingPhones: false,
+    fieldFilters: [],
   });
 
   const [sort, setSort] = useState({ key: null, dir: "asc" });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersToggleRef = useRef(null);
+  const activeFieldFilters = filters.fieldFilters.filter((key) => customFields.some((f) => f.key === key));
   const panelFilterCount =
     Number(filters.category !== "all") +
     Number(filters.rsvp !== "all") +
-    Number(filters.onlyProbably) +
-    Number(filters.onlyConsidering) +
-    Number(filters.onlyGlatt) +
-    Number(filters.onlyDrinkers) +
+    Number(fieldOn.probablyComing && filters.onlyProbably) +
+    Number(fieldOn.considering && filters.onlyConsidering) +
+    Number(fieldOn.glatt && filters.onlyGlatt) +
+    Number(fieldOn.drinkers && filters.onlyDrinkers) +
     Number(filters.onlyUnassigned) +
-    Number(filters.onlyDuplicatePhones);
+    Number(filters.onlyDuplicatePhones) +
+    activeFieldFilters.length;
 
   useEffect(() => {
     if (!columnsOpen) return;
@@ -2665,7 +2878,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     setStoredGuestColumns((previous) => ({
       ...DEFAULT_GUEST_TABLE_COLUMNS,
       ...previous,
-      [key]: !(previous?.[key] ?? DEFAULT_GUEST_TABLE_COLUMNS[key]),
+      [key]: !visibleColumns[key],
     }));
   };
 
@@ -2778,16 +2991,21 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       }
       if (filters.category !== "all" && g.category !== filters.category) return false;
       if (filters.rsvp !== "all" && g.rsvp !== filters.rsvp) return false;
-      if (filters.onlyProbably && !g.probablyComing) return false;
-      if (filters.onlyConsidering && !g.considering) return false;
-      if (filters.onlyGlatt && !g.glatt) return false;
-      if (filters.onlyDrinkers && !(g.drinkers > 0)) return false;
+      if (fieldOn.probablyComing && filters.onlyProbably && !g.probablyComing) return false;
+      if (fieldOn.considering && filters.onlyConsidering && !g.considering) return false;
+      if (fieldOn.glatt && filters.onlyGlatt && !g.glatt) return false;
+      if (fieldOn.drinkers && filters.onlyDrinkers && !(g.drinkers > 0)) return false;
+      for (const key of activeFieldFilters) {
+        const field = customFields.find((f) => f.key === key);
+        if (field && !guestHasField(g, field)) return false;
+      }
       if (filters.onlyDuplicatePhones && !duplicatePhoneNotes.has(g.id)) return false;
       if (filters.onlyMissingPhones && !missingPhoneIds.has(g.id)) return false;
       if (assigned && assigned.has(g.id)) return false;
       return true;
     });
-  }, [guests, filters, tables, duplicatePhoneNotes, missingPhoneIds]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guests, filters, tables, duplicatePhoneNotes, missingPhoneIds, fieldOn, customFields]);
 
   const guestTableMap = useMemo(() => {
     const m = {};
@@ -2812,7 +3030,10 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         case "considering": return g.considering ? 1 : 0;
         case "rsvp": return { confirmed: 0, maybe: 1, pending: 2, declined: 3 }[g.rsvp] ?? 2;
         case "gift": return g.gift || 0;
-        default: return "";
+        default: {
+          const field = customFields.find((f) => f.key === sort.key);
+          return field ? Number(guestFieldValue(g, field)) : "";
+        }
       }
     };
     return [...filtered].sort((a, b) => {
@@ -2821,7 +3042,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       if (typeof va === "number" && typeof vb === "number") return (va - vb) * dir;
       return String(va).localeCompare(String(vb), "he") * dir;
     });
-  }, [filtered, sort, guestTableMap]);
+  }, [filtered, sort, guestTableMap, customFields]);
 
   const hasActiveFilters = Boolean(
     filters.search.trim() ||
@@ -2833,7 +3054,8 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     filters.onlyDrinkers ||
     filters.onlyUnassigned ||
     filters.onlyDuplicatePhones ||
-    filters.onlyMissingPhones
+    filters.onlyMissingPhones ||
+    activeFieldFilters.length > 0
   );
 
   const guestEmptyState = dataLoading ? (
@@ -2888,7 +3110,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
           onClick={() => setFilters({
             search: "", category: "all", rsvp: "all", onlyProbably: false,
             onlyConsidering: false, onlyGlatt: false, onlyDrinkers: false, onlyUnassigned: false,
-            onlyDuplicatePhones: false, onlyMissingPhones: false,
+            onlyDuplicatePhones: false, onlyMissingPhones: false, fieldFilters: [],
           })}
           className="btn-secondary mt-3"
         >
@@ -2971,8 +3193,16 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         drinkers: form.drinkers ? Math.max(1, Number(form.seats) || 1) : 0,
         rsvp: "pending",
         gift: 0,
+        custom: Object.fromEntries(
+          customFields.flatMap((f) => {
+            const raw = formCustom[f.key];
+            const value = f.type === "number" ? Math.max(0, Math.round(Number(raw) || 0)) : raw === true;
+            return value ? [[f.key, value]] : [];
+          })
+        ),
       },
     ]);
+    setFormCustom({});
     setForm({
       name: "",
       phone: "",
@@ -2990,6 +3220,10 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     setGuests((prev) =>
       prev.map((g) => (g.id === id ? { ...g, [key]: !g[key] } : g))
     );
+  }, [setGuests]);
+
+  const updateField = useCallback((id, field, value) => {
+    setGuests((prev) => prev.map((g) => (g.id === id ? withGuestFieldValue(g, field, value) : g)));
   }, [setGuests]);
 
   const updateGift = useCallback((id, gift) => {
@@ -3216,6 +3450,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         hasHeader,
       } = rowsToGuests(rows, {
         categories,
+        customFields,
       });
 
       /*  בלי שורת כותרת מזוהה העמודות נקראות לפי מיקום, וקובץ מקור אחר
@@ -3276,11 +3511,13 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
 
   function downloadTemplate() {
     const header =
-      "שם,נייד,קטגוריה,אזכור,כיסאות,גלאט,כנראה יבוא,לשקול,אישור הגעה,כמה אישרו,מתנה";
+      "שם,נייד,קטגוריה,אזכור,כיסאות,גלאט,כנראה יבוא,לשקול,אישור הגעה,כמה אישרו,מתנה" +
+      customFields.map((f) => `,${csvCell(f.label)}`).join("");
+    const blanks = ",".repeat(customFields.length);
     const examples = [
-      `ישראל ישראלי,050-1234567,${categories[0] || ""},חבר של אבא,2,,V,,אישרו הגעה,2,0`,
-      `דנה כהן,052-7654321,${categories[0] || ""},,4,כן,,,אישרו הגעה,3,0`,
-      `משפחת לוי,,${categories[0] || ""},,3,,,,ממתין,,0`,
+      `ישראל ישראלי,050-1234567,${categories[0] || ""},חבר של אבא,2,,V,,אישרו הגעה,2,0${blanks}`,
+      `דנה כהן,052-7654321,${categories[0] || ""},,4,כן,,,אישרו הגעה,3,0${blanks}`,
+      `משפחת לוי,,${categories[0] || ""},,3,,,,ממתין,,0${blanks}`,
     ];
     const blob = new Blob(["\uFEFF" + header + "\n" + examples.join("\n")], {
       type: "text/csv;charset=utf-8;",
@@ -3299,7 +3536,8 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       return;
     }
     const header =
-      "שם,נייד,קטגוריה,אזכור,כיסאות,גלאט,שיבוץ,כנראה יבוא,לשקול,אישור הגעה,כמה אישרו,מתנה";
+      "שם,נייד,קטגוריה,אזכור,כיסאות,גלאט,שיבוץ,כנראה יבוא,לשקול,אישור הגעה,כמה אישרו,מתנה" +
+      customFields.map((f) => `,${csvCell(f.label)}`).join("");
     const esc = (v) => {
       const s = String(v ?? "");
       return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -3325,6 +3563,10 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         RSVP[g.rsvp]?.label || "",
         attending,
         g.gift || 0,
+        ...customFields.map((f) => {
+          const value = guestFieldValue(g, f);
+          return f.type === "number" ? value || "" : value ? "כן" : "";
+        }),
       ]
         .map(esc)
         .join(",");
@@ -3353,8 +3595,15 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     unseated: { icon: Armchair, label: "מאשרים שלא שובצו", value: unseatedConfirmed, sub: "רשומות לשיבוץ", tone: "rose" },
     drinkers: { icon: Wine, label: "שותים אלכוהול", value: totals.drinkers, sub: `${totals.drinkerRecords} רשומות`, tone: "gold" },
     gifts: { icon: Gift, label: "סה״כ מתנות", value: fmt(totals.gifts), tone: "sage" },
+    ...Object.fromEntries(customFields.map((f) => {
+      const marked = guests.filter((g) => g.rsvp !== "declined" && guestHasField(g, f));
+      const value = f.type === "number"
+        ? marked.reduce((s, g) => s + guestFieldValue(g, f), 0)
+        : marked.reduce((s, g) => s + (g.seats || 1), 0);
+      return [`f:${f.key}`, { icon: Tag, label: f.label, value, sub: `${marked.length} רשומות`, tone: "gold" }];
+    })),
   };
-  const visibleSummaryCards = GUEST_SUMMARY_CARD_OPTIONS.filter(({ key }) =>
+  const visibleSummaryCards = summaryOptions.filter(({ key }) =>
     summaryCardKeys.includes(key)
   );
   const guestSummaryGrid = {
@@ -3363,6 +3612,9 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     3: "xl:grid-cols-3",
     4: "xl:grid-cols-4",
     5: "xl:grid-cols-5",
+    6: "xl:grid-cols-3",
+    7: "xl:grid-cols-4",
+    8: "xl:grid-cols-4",
   }[visibleSummaryCards.length];
 
   return (
@@ -3411,7 +3663,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            {GUEST_SUMMARY_CARD_OPTIONS.map(({ key, label }) => {
+            {summaryOptions.map(({ key, label }) => {
               const active = summaryCardKeys.includes(key);
               const locked = active
                 ? summaryCardKeys.length <= 1
@@ -3435,6 +3687,15 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
           {summaryCardKeys.length >= MAX_GUEST_SUMMARY_CARDS && (
             <p className="mt-2 text-xs text-slate-500">
               כדי להוסיף כרטיס אחר, הסירו קודם אחד מהנבחרים.
+            </p>
+          )}
+          {canEdit && (
+            <p className="mt-2 text-xs text-slate-500">
+              רוצים לסכם משהו אחר (למשל טבעוניים או צריכים הסעה)?{" "}
+              <button type="button" onClick={() => setFieldsManagerOpen(true)} className="inline-flex min-h-11 items-center font-semibold text-gold-700 underline-offset-2 hover:underline sm:pointer-fine:min-h-0">
+                הוסיפו שדה משלכם
+              </button>{" "}
+              והוא יופיע כאן ככרטיס.
             </p>
           )}
         </section>
@@ -3466,10 +3727,10 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
           </div>
           <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-1 sm:flex-wrap">
             {[
-              { key: "confirmed", label: "אישרו הגעה", value: totals.confirmedPeople, records: totals.confirmedCount, color: "sage" },
-              { key: "maybe", label: "מתלבטים", value: totals.maybePeople, records: totals.maybeCount, color: "sky" },
-              { key: "pending", label: "ממתינים", value: totals.pendingPeople, records: totals.pendingCount, color: "gold" },
-              { key: "declined", label: "לא מגיעים", value: totals.declinedPeople, records: totals.declinedCount, color: "rose" },
+              { key: "confirmed", label: "אישרו הגעה", value: totals.confirmedPeople, records: totals.confirmedCount, color: "sage", tint: "border-sage-300/90 bg-sage-50/60 hover:bg-sage-50" },
+              { key: "maybe", label: "מתלבטים", value: totals.maybePeople, records: totals.maybeCount, color: "sky", tint: "border-sky-200 bg-sky-50/50 hover:bg-sky-50" },
+              { key: "pending", label: "ממתינים", value: totals.pendingPeople, records: totals.pendingCount, color: "gold", tint: "border-amber-200 bg-amber-50/50 hover:bg-amber-50" },
+              { key: "declined", label: "לא מגיעים", value: totals.declinedPeople, records: totals.declinedCount, color: "rose", tint: "border-rose-200 bg-rose-50/50 hover:bg-rose-50" },
             ].map((s) => {
               const active = filters.rsvp === s.key;
               return (
@@ -3482,12 +3743,15 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                   title={`סינון לפי ${s.label}`}
                   className={`flex min-h-11 min-w-0 flex-col items-center gap-1 rounded-2xl border px-2 py-2 text-sm transition sm:min-w-[150px] sm:flex-1 sm:flex-row sm:items-center sm:justify-between sm:gap-2 sm:px-4 sm:py-2.5 ${
                     active
-                      ? "border-gold-400 bg-gold-50 ring-2 ring-gold-200"
-                      : "border-sage-300 bg-sage-50 shadow-sm hover:border-sage-400 hover:bg-sage-100"
+                      ? "border-gold-500 bg-white shadow-sm ring-2 ring-gold-500"
+                      : `shadow-sm ${s.tint}`
                   }`}
                 >
                   <span className="flex min-w-0 flex-col text-center sm:text-right">
-                    <span className="truncate text-xs font-medium text-slate-600 sm:text-sm">{s.label}</span>
+                    <span className="flex items-center justify-center gap-1 truncate text-xs font-medium text-slate-600 sm:justify-start sm:text-sm">
+                      {active && <Filter size={12} className="shrink-0 text-gold-600" aria-hidden="true" />}
+                      {s.label}
+                    </span>
                     <span className="text-[11px] text-slate-400">{s.records} רשומות</span>
                   </span>
                   <span className="flex items-baseline gap-1">
@@ -3507,7 +3771,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         <SectionTitle
           icon={Users}
           title="ניהול רשימת המוזמנים"
-          subtitle={`יובאו ${totals.count} רשומות מהקובץ – הוסיפו, סננו ועדכנו`}
+          subtitle="הוסיפו, סננו ועדכנו את רשימת המוזמנים"
           action={
             <div className="flex flex-wrap items-center gap-2">
               <input
@@ -3524,6 +3788,16 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                   className="btn-secondary"
                 >
                   <Tag size={17} /> ניהול קטגוריות
+                </button>
+              )}
+              {canEdit && setGuestFields && (
+                <button
+                  onClick={() => setFieldsManagerOpen(true)}
+                  disabled={dataLoading}
+                  title="בחירת השדות שמסמנים לכל מוזמן"
+                  className="btn-secondary disabled:cursor-wait disabled:opacity-60"
+                >
+                  <SlidersHorizontal size={17} /> ניהול שדות
                 </button>
               )}
               {canEdit && (
@@ -3547,7 +3821,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                   onClick={() => fileRef.current?.click()}
                   disabled={importing}
                   title="ייבוא מוזמנים מקובץ Excel (.xlsx) או CSV"
-                  className="btn-primary disabled:cursor-not-allowed disabled:opacity-60"
+                  className={`${guests.length === 0 ? "btn-primary" : "btn-secondary"} disabled:cursor-not-allowed disabled:opacity-60`}
                 >
                   {importing ? (
                     <>
@@ -3638,7 +3912,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
             aria-label="אזכור"
             className="min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-gold-400"
           />
-          <label
+          {fieldOn.glatt && <label
             title="נדרש להזמין מנת בד״צ / גלאט עבור מוזמן זה"
             className="flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-600 outline-none focus-within:border-gold-400 sm:pointer-fine:min-h-0"
           >
@@ -3649,8 +3923,8 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               className="h-5 w-5 accent-gold-500 sm:h-4 sm:w-4"
             />
             גלאט
-          </label>
-          <label
+          </label>}
+          {fieldOn.drinkers && <label
             title="המוזמנים ברשומה הזו שותים אלכוהול — משמש לחישוב האלכוהול"
             className="flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-600 outline-none focus-within:border-gold-400 sm:pointer-fine:min-h-0"
           >
@@ -3661,7 +3935,33 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               className="h-5 w-5 accent-gold-500 sm:h-4 sm:w-4"
             />
             שותים
-          </label>
+          </label>}
+          {customFields.map((f) => f.type === "bool" ? (
+            <label
+              key={f.key}
+              className="flex min-h-11 cursor-pointer items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs font-semibold text-slate-600 outline-none focus-within:border-gold-400 sm:pointer-fine:min-h-0"
+            >
+              <input
+                type="checkbox"
+                checked={formCustom[f.key] === true}
+                onChange={(e) => setFormCustom({ ...formCustom, [f.key]: e.target.checked })}
+                className="h-5 w-5 accent-gold-500 sm:h-4 sm:w-4"
+              />
+              {f.label}
+            </label>
+          ) : (
+            <input
+              key={f.key}
+              type="number"
+              min="0"
+              inputMode="numeric"
+              value={formCustom[f.key] ?? ""}
+              onChange={(e) => setFormCustom({ ...formCustom, [f.key]: e.target.value })}
+              placeholder={f.label}
+              aria-label={f.label}
+              className="min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm tabular-nums outline-none focus:border-gold-400"
+            />
+          ))}
           <button
             type="submit"
             className="btn-primary col-span-2 lg:col-span-1"
@@ -3720,6 +4020,29 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               </span>
               <ChevronDown size={17} className={`shrink-0 transition-transform ${filtersOpen ? "rotate-180" : ""}`} />
             </button>
+            {/*  Column headers sort the table, but the table only exists from xl; below it this is the only way to sort.  */}
+            <div className="relative xl:hidden">
+              <select
+                value={sort.key ? `${sort.key}:${sort.dir}` : ""}
+                onChange={(e) => {
+                  const [key, dir] = e.target.value.split(":");
+                  setSort(key ? { key, dir } : { key: null, dir: "asc" });
+                }}
+                aria-label="מיון הרשימה"
+                className={`filter-select appearance-none pe-9 sm:w-auto ${sort.key ? "filter-select-active" : ""}`}
+              >
+                <option value="">מיון: סדר הוספה</option>
+                {sort.key && !GUEST_SORT_OPTIONS.has(`${sort.key}:${sort.dir}`) && (
+                  <option value={`${sort.key}:${sort.dir}`}>מיון: לפי עמודה בטבלה</option>
+                )}
+                <option value="name:asc">מיון: שם (א׳–ת׳)</option>
+                <option value="category:asc">מיון: קטגוריה</option>
+                <option value="seats:desc">מיון: כיסאות (מהגבוה)</option>
+                <option value="rsvp:asc">מיון: סטטוס הגעה</option>
+                <option value="gift:desc">מיון: מתנה (מהגבוהה)</option>
+              </select>
+              <ArrowUpDown size={15} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            </div>
             {(missingPhoneIds.size > 0 || filters.onlyMissingPhones) && (
               <button
                 onClick={() =>
@@ -3746,7 +4069,8 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               filters.onlyDrinkers ||
               filters.onlyUnassigned ||
               filters.onlyDuplicatePhones ||
-              filters.onlyMissingPhones) && (
+              filters.onlyMissingPhones ||
+              activeFieldFilters.length > 0) && (
               <button
                 onClick={() =>
                   setFilters({
@@ -3760,6 +4084,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                     onlyUnassigned: false,
                     onlyDuplicatePhones: false,
                     onlyMissingPhones: false,
+                    fieldFilters: [],
                   })
                 }
                 title="ניקוי כל הסינונים"
@@ -3783,7 +4108,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                 <Columns3 size={17} />
                 עמודות
                 <span className="text-xs font-medium text-slate-500">
-                  {visibleColumnCount}/{GUEST_TABLE_COLUMNS.length}
+                  {visibleColumnCount}/{tableColumns.length}
                 </span>
               </button>
             </div>
@@ -3831,12 +4156,12 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               <p className="mb-2 mt-4 text-xs font-semibold text-slate-600">מאפייני מוזמן</p>
               <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
                 {[
-                  { key: "onlyProbably", icon: Star, label: "כנראה יבוא" },
-                  { key: "onlyConsidering", icon: HelpCircle, label: "לשקול" },
-                  { key: "onlyGlatt", icon: UtensilsCrossed, label: "גלאט" },
-                  { key: "onlyDrinkers", icon: Wine, label: "שותים" },
+                  { key: "onlyProbably", field: "probablyComing", icon: Star, label: "כנראה יבוא" },
+                  { key: "onlyConsidering", field: "considering", icon: HelpCircle, label: "לשקול" },
+                  { key: "onlyGlatt", field: "glatt", icon: UtensilsCrossed, label: "גלאט" },
+                  { key: "onlyDrinkers", field: "drinkers", icon: Wine, label: "שותים" },
                   { key: "onlyUnassigned", icon: Armchair, label: "לא משובץ" },
-                ].map(({ key, icon: Icon, label }) => (
+                ].filter(({ field }) => !field || fieldOn[field]).map(({ key, icon: Icon, label }) => (
                   <button
                     key={key}
                     type="button"
@@ -3847,6 +4172,24 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                     <Icon size={15} /> {label}
                   </button>
                 ))}
+                {customFields.map((f) => {
+                  const on = activeFieldFilters.includes(f.key);
+                  return (
+                    <button
+                      key={f.key}
+                      type="button"
+                      onClick={() => setFilters({
+                        ...filters,
+                        fieldFilters: on ? filters.fieldFilters.filter((k) => k !== f.key) : [...filters.fieldFilters, f.key],
+                      })}
+                      aria-pressed={on}
+                      title={f.type === "number" ? `רשומות עם ${f.label} מעל 0` : undefined}
+                      className={`filter-chip ${on ? "filter-chip-active" : ""}`}
+                    >
+                      <Tag size={15} /> {f.label}
+                    </button>
+                  );
+                })}
                 {(duplicatePhoneNotes.size > 0 || filters.onlyDuplicatePhones) && (
                   <button
                     type="button"
@@ -3882,11 +4225,23 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
           )}
         </div>
 
-        <p data-tour="guests-list" className="mb-3 text-xs text-slate-400">
-          מציג {filtered.length} מתוך {guests.length} רשומות · עמודות שהמערכת
-          מזהה בקובץ Excel או CSV (בכל סדר): שם, נייד, קטגוריה, אזכור, כיסאות,
-          גלאט, שותים, "כנראה יבוא", "לשקול", "אישור הגעה", "כמה אישרו", מתנה
-        </p>
+        <div data-tour="guests-list" className="mb-3 flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+          <p className="py-1 text-xs text-slate-500">
+            מציג {filtered.length} מתוך {guests.length} רשומות
+          </p>
+          {canEdit && (
+            <details className="group text-xs text-slate-500">
+              <summary className="inline-flex min-h-11 cursor-pointer list-none items-center gap-1 rounded-lg px-1 font-medium text-slate-500 transition hover:text-slate-800 sm:pointer-fine:min-h-0 [&::-webkit-details-marker]:hidden">
+                <HelpCircle size={13} aria-hidden="true" /> אילו עמודות נתמכות בייבוא?
+              </summary>
+              <p className="mt-1 max-w-md rounded-xl bg-linen-50 p-3 leading-relaxed ring-1 ring-linen-200">
+                עמודות שהמערכת מזהה בקובץ Excel או CSV (בכל סדר): שם, נייד, קטגוריה, אזכור, כיסאות,
+                גלאט, שותים, "כנראה יבוא", "לשקול", "אישור הגעה", "כמה אישרו", מתנה
+                {customFields.length > 0 && `, וגם השדות שלכם בשם המדויק: ${customFields.map((f) => f.label).join(", ")}`}
+              </p>
+            </details>
+          )}
+        </div>
 
         {/* Bulk action bar */}
         {canEdit && selectedIds.size > 0 && (
@@ -3987,6 +4342,9 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                 <SortHeader label="שיבוץ" sortKey="table" sort={sort} onSort={toggleSort} />
                 {visibleColumns.probablyComing && <SortHeader label="כנראה יבוא" sortKey="probablyComing" sort={sort} onSort={toggleSort} center />}
                 {visibleColumns.considering && <SortHeader label="לשקול" sortKey="considering" sort={sort} onSort={toggleSort} center />}
+                {customFields.map((f) => visibleColumns[f.key] && (
+                  <SortHeader key={f.key} label={f.label} sortKey={f.key} sort={sort} onSort={toggleSort} center />
+                ))}
                 {visibleColumns.rsvp && <SortHeader label="אישור הגעה" sortKey="rsvp" sort={sort} onSort={toggleSort} />}
                 {visibleColumns.gift && <SortHeader label="מתנה (₪)" sortKey="gift" sort={sort} onSort={toggleSort} />}
                 <th className="px-2 py-2"></th>
@@ -4019,6 +4377,8 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                   updateAttending={updateAttending}
                   removeGuest={removeGuest}
                   canEdit={canEdit}
+                  customFields={customFields}
+                  updateField={updateField}
                 />
               ))}
               {padBottom > 0 && (
@@ -4059,6 +4419,9 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               updateAttending={updateAttending}
               removeGuest={removeGuest}
               canEdit={canEdit}
+              fieldOn={fieldOn}
+              customFields={customFields}
+              updateField={updateField}
             />
           ))}
           {sorted.length === 0 && (
@@ -4088,7 +4451,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
             maxHeight: columnsPosition.maxHeight,
           }}
         >
-          {GUEST_TABLE_COLUMNS.map(({ key, label }) => (
+          {tableColumns.map(({ key, label }) => (
             <label
               key={key}
               className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl px-3 text-sm text-slate-700 transition hover:bg-slate-50"
@@ -4124,6 +4487,15 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         onRename={renameCategory}
         onDelete={deleteCategory}
       />
+      {setGuestFields && (
+        <GuestFieldsManager
+          open={fieldsManagerOpen}
+          onClose={() => setFieldsManagerOpen(false)}
+          config={guestFields}
+          onChange={setGuestFields}
+          guests={guests}
+        />
+      )}
     </div>
   );
 }
@@ -4214,34 +4586,18 @@ function CategoryManager({ open, onClose, categories, guests, onAdd, onRename, o
         aria-modal="true"
         aria-labelledby="category-manager-title"
         ref={dialogRef}
-        className="animate-fade-in-up flex max-h-[85vh] w-full max-w-lg flex-col rounded-3xl bg-white p-6 shadow-2xl"
+        className={`${MODAL_PANEL} flex max-h-[85vh] max-w-lg flex-col`}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="mb-4 flex items-start justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gold-100 text-gold-600">
-              <Tag size={20} />
-            </span>
-            <div>
-              <h3 id="category-manager-title" className="font-display text-lg font-bold text-slate-800">
-                ניהול קטגוריות מוזמנים
-              </h3>
-              <p className="text-xs text-slate-500">
-                הוסיפו קטגוריה, שנו שם או מחקו – עדכון שם יחול על כל המוזמנים המשויכים
-              </p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={requestClose}
-            aria-label="סגירה"
-            className="btn-icon"
-          >
-            <X size={20} />
-          </button>
-        </div>
+        <ModalHeader
+          icon={Tag}
+          titleId="category-manager-title"
+          title="ניהול קטגוריות מוזמנים"
+          subtitle="הוסיפו קטגוריה, שנו שם או מחקו – עדכון שם יחול על כל המוזמנים המשויכים"
+          onClose={requestClose}
+        />
 
-        <form onSubmit={submitAdd} className="mb-4 flex gap-2">
+        <form onSubmit={submitAdd} className="mb-3 flex gap-2">
           {/*  min-w-0: בלי זה flex-1 לא מתכווץ מתחת לרוחב הטבעי של input,
               וכפתור ההוספה נדחף אל מחוץ לדיאלוג ב-320px.  */}
           <input
@@ -4250,7 +4606,7 @@ function CategoryManager({ open, onClose, categories, guests, onAdd, onRename, o
             onChange={(e) => setDraft(e.target.value)}
             placeholder="שם קטגוריה חדשה"
             aria-label="שם קטגוריה חדשה"
-            className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-sm outline-none focus:border-gold-400 focus:ring-2 focus:ring-gold-200"
+            className="min-h-11 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 text-base outline-none focus:border-gold-400 focus:ring-2 focus:ring-gold-200 sm:pointer-fine:text-sm"
           />
           <button
             type="submit"
@@ -4265,7 +4621,7 @@ function CategoryManager({ open, onClose, categories, guests, onAdd, onRename, o
             {categories.map((c) => (
               <li
                 key={c}
-                className="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2.5"
+                className="flex min-w-0 items-center justify-between gap-3 rounded-xl border border-linen-200 bg-linen-50/70 px-3 py-2"
               >
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
                   <EditableText
@@ -4286,7 +4642,7 @@ function CategoryManager({ open, onClose, categories, guests, onAdd, onRename, o
                     onClick={() => handleDelete(c)}
                     title="מחיקת קטגוריה"
                     aria-label={`מחיקת הקטגוריה ${c}`}
-                    className="rounded-lg p-1.5 text-slate-300 transition hover:bg-rose-50 hover:text-rose-500"
+                    className="btn-icon-danger"
                   >
                     <Trash2 size={16} />
                   </button>
@@ -4301,15 +4657,221 @@ function CategoryManager({ open, onClose, categories, guests, onAdd, onRename, o
           </ul>
         </div>
 
-        <div className="mt-5 flex justify-start">
+        <ModalFooter>
           <button
             type="button"
             onClick={requestClose}
-            className="min-h-11 rounded-xl bg-slate-800 px-5 py-2.5 text-sm font-semibold text-white transition hover:bg-slate-700"
+            className="btn-secondary"
           >
             סיום
           </button>
+        </ModalFooter>
+      </div>
+    </div>
+  );
+}
+
+/*  The couple decides which guest details they track: built-in suggestions can be hidden,
+    and their own yes/no or number fields are added. Shared with everyone on the wedding.  */
+function GuestFieldsManager({ open, onClose, config, onChange, guests }) {
+  const [label, setLabel] = useState("");
+  const [type, setType] = useState("bool");
+  const dialogRef = useRef(null);
+  const inputRef = useRef(null);
+  const requestClose = () => {
+    setLabel("");
+    onClose();
+  };
+  useAccessibleModal({ open, containerRef: dialogRef, initialFocusRef: inputRef, onRequestClose: requestClose });
+  if (!open) return null;
+
+  const fields = config.fields;
+  const live = fields.filter((f) => !f.deleted);
+  const removed = fields.filter((f) => f.deleted);
+  const customCount = fields.filter((f) => !f.builtin && !f.deleted).length;
+  const usage = (f) => guests.filter((g) => guestHasField(g, f)).length;
+  const patch = (key, change) => onChange({ ...config, fields: fields.map((f) => (f.key === key ? { ...f, ...change } : f)) });
+  const labelTaken = (text, exceptKey) =>
+    fields.some((f) => f.key !== exceptKey && !f.deleted && f.label.trim() === text.trim());
+
+  const submitAdd = (e) => {
+    e.preventDefault();
+    const text = label.replace(/\s+/g, " ").trim();
+    if (!text) return;
+    if (labelTaken(text)) {
+      notify("כבר יש שדה בשם הזה", { tone: "error" });
+      return;
+    }
+    if (customCount >= MAX_CUSTOM_GUEST_FIELDS) {
+      notify(`אפשר להוסיף עד ${MAX_CUSTOM_GUEST_FIELDS} שדות משלכם`, { tone: "error" });
+      return;
+    }
+    onChange({ ...config, fields: [...fields, { key: newCustomFieldKey(fields), label: text, type, hidden: false }] });
+    setLabel("");
+    notify("השדה נוסף — הוא מופיע עכשיו בטופס, בכרטיסים, בטבלה ובסינונים", { tone: "success" });
+  };
+
+  const rename = (f, text) => {
+    const next = text.replace(/\s+/g, " ").trim().slice(0, FIELD_LABEL_MAX);
+    if (!next || next === f.label) return;
+    if (labelTaken(next, f.key)) {
+      notify("כבר יש שדה בשם הזה", { tone: "error" });
+      return;
+    }
+    patch(f.key, { label: next });
+  };
+
+  const remove = (f) => {
+    const used = usage(f);
+    confirmDialog({
+      title: `למחוק את השדה “${f.label}”?`,
+      message: (used ? `${used} רשומות מסומנות בשדה הזה. הסימונים נשמרים ולא נמחקים.\n` : "") +
+        "השדה ייעלם מהטופס, מהטבלה, מהסינונים ומהכרטיסים. אפשר להחזיר אותו בכל עת מ״שדות שנמחקו״.",
+      confirmLabel: "מחיקת השדה",
+      tone: "danger",
+    }).then((ok) => ok && patch(f.key, { deleted: true }));
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-900/40 p-4 backdrop-blur-sm"
+      onClick={requestClose}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="guest-fields-title"
+        ref={dialogRef}
+        className={`${MODAL_PANEL} flex max-h-[88vh] max-w-lg flex-col`}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <ModalHeader
+          icon={SlidersHorizontal}
+          titleId="guest-fields-title"
+          title="שדות המוזמנים"
+          subtitle="בחרו מה חשוב לכם לסמן לכל מוזמן. השדות משותפים לכל מי שעובד על החתונה."
+          onClose={requestClose}
+        />
+
+        <form onSubmit={submitAdd} className="mb-3 grid grid-cols-[minmax(0,1fr)_auto] gap-2 rounded-2xl bg-linen-50/70 p-3 ring-1 ring-linen-200 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+          <input
+            ref={inputRef}
+            value={label}
+            maxLength={FIELD_LABEL_MAX}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="שם שדה חדש, למשל: טבעוני"
+            aria-label="שם השדה החדש"
+            className="col-span-2 min-h-11 min-w-0 rounded-xl border border-slate-200 bg-white px-3 text-base outline-none focus:border-gold-400 focus:ring-2 focus:ring-gold-200 sm:col-span-1 sm:pointer-fine:text-sm"
+          />
+          <select
+            value={type}
+            onChange={(e) => setType(e.target.value)}
+            aria-label="סוג השדה החדש"
+            className="filter-select w-auto"
+          >
+            <option value="bool">כן / לא</option>
+            <option value="number">מספר</option>
+          </select>
+          <button type="submit" className="btn-primary shrink-0">
+            <Plus size={18} /> הוספה
+          </button>
+        </form>
+
+        <div className="-mx-1 flex-1 overflow-auto px-1">
+          <ul className="space-y-1.5" aria-label="השדות הקיימים">
+            {live.map((f) => (
+              <li
+                key={f.key}
+                className={`flex min-w-0 items-center justify-between gap-2 rounded-xl border px-3 py-2 ${
+                  f.hidden ? "border-slate-200 bg-slate-50/70" : "border-linen-200 bg-linen-50/70"
+                }`}
+              >
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                  {f.builtin ? (
+                    <span className={`min-w-0 break-words text-sm font-semibold ${f.hidden ? "text-slate-400" : "text-slate-800"}`}>{f.label}</span>
+                  ) : (
+                    <EditableText
+                      value={f.label}
+                      onCommit={(v) => rename(f, v)}
+                      title={`שינוי שם השדה ${f.label}`}
+                      inputAriaLabel={`שם השדה ${f.label}`}
+                      className={`max-w-full break-all text-sm font-semibold ${f.hidden ? "text-slate-400" : "text-slate-800"}`}
+                    />
+                  )}
+                  <span className="rounded-full bg-white px-2 py-0.5 text-[11px] font-medium text-slate-500 ring-1 ring-slate-200">
+                    {f.type === "number" ? "מספר" : "כן / לא"}
+                  </span>
+                  {f.builtin && <span className="text-[11px] text-slate-400">הצעה מובנית</span>}
+                  <span className="text-[11px] text-slate-500">{usage(f)} רשומות</span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => patch(f.key, { hidden: !f.hidden })}
+                    aria-pressed={!f.hidden}
+                    title={f.hidden ? "השדה מוסתר — לחצו כדי להציג" : "השדה מוצג — לחצו כדי להסתיר"}
+                    className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl px-3 text-xs font-semibold ring-1 ring-inset transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 ${
+                      f.hidden ? "bg-white text-slate-500 ring-slate-200 hover:bg-slate-50" : "bg-sage-50 text-sage-700 ring-sage-300 hover:bg-sage-100"
+                    }`}
+                  >
+                    {f.hidden ? <EyeOff size={15} /> : <Eye size={15} />}
+                    <span className="sr-only">השדה {f.label}: </span>
+                    {f.hidden ? "מוסתר" : "מוצג"}
+                  </button>
+                  {!f.builtin && (
+                    <button
+                      type="button"
+                      onClick={() => remove(f)}
+                      aria-label={`מחיקת השדה ${f.label}`}
+                      title="מחיקת השדה"
+                      className="btn-icon-danger"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+          {removed.length > 0 && (
+            <details className="mt-3 text-sm">
+              <summary className="inline-flex min-h-11 cursor-pointer items-center gap-1 font-semibold text-slate-500">
+                שדות שנמחקו ({removed.length})
+              </summary>
+              <ul className="mt-1 space-y-1.5">
+                {removed.map((f) => (
+                  <li key={f.key} className="flex items-center justify-between gap-2 rounded-xl border border-dashed border-slate-200 px-3 py-2">
+                    <span className="min-w-0 truncate text-slate-500">{f.label}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (labelTaken(f.label, f.key)) {
+                          notify("כבר יש שדה פעיל בשם הזה — שנו את שמו לפני השחזור", { tone: "error" });
+                          return;
+                        }
+                        if (customCount >= MAX_CUSTOM_GUEST_FIELDS) {
+                          notify(`אפשר להחזיק עד ${MAX_CUSTOM_GUEST_FIELDS} שדות משלכם — מחקו שדה אחר קודם`, { tone: "error" });
+                          return;
+                        }
+                        patch(f.key, { deleted: false, hidden: false });
+                      }}
+                      aria-label={`שחזור השדה ${f.label}`}
+                      className="btn-secondary text-xs"
+                    >
+                      <RotateCcw size={14} /> שחזור
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </details>
+          )}
         </div>
+
+        <ModalFooter>
+          <button type="button" onClick={requestClose} className="btn-secondary">
+            סיום
+          </button>
+        </ModalFooter>
       </div>
     </div>
   );
@@ -4637,7 +5199,7 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
                   className={`min-h-12 rounded-xl px-2 py-1.5 text-center transition disabled:cursor-default ${
                     source === option.key
                       ? "bg-gold-500 text-slate-950 shadow-sm ring-1 ring-gold-600"
-                      : "bg-sage-50 text-slate-600 ring-1 ring-sage-200 hover:bg-sage-100"
+                      : "bg-linen-50 text-slate-600 ring-1 ring-linen-300 hover:bg-linen-100"
                   }`}
                 >
                   <span className="block text-sm font-semibold leading-tight">{option.label}</span>
@@ -4760,7 +5322,7 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
                   className={`min-h-16 rounded-xl px-2 py-2 transition ${
                     Number(peoplePerBottle) === p.perBottle
                       ? "bg-gold-500 text-slate-950 shadow-md shadow-gold-500/30"
-                      : "bg-sage-100 text-slate-700 shadow-sm ring-1 ring-sage-300 hover:bg-sage-200"
+                      : "bg-linen-100 text-slate-700 shadow-sm ring-1 ring-linen-300 hover:bg-linen-200"
                   }`}
                 >
                   <span className="block text-sm font-bold leading-tight">{p.label}</span>
@@ -4924,12 +5486,12 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
           </div>
           {unitsOutsideLiters > 0 && (
             <p className="mt-2 text-[11px] text-slate-500">
-              בנוסף {unitsOutsideLiters === 1 ? "יחידה אחת" : `${unitsOutsideLiters} יחידות`} שסימנתם “לא מחושב באלכוהול” — נספרות בעלות בלבד.
+              בנוסף {unitsOutsideLiters === 1 ? "יחידה אחת" : `${unitsOutsideLiters} יחידות`} שסימנתם “מחוץ ליעד” — נספרות בעלות בלבד.
             </p>
           )}
         </div>
 
-        {canEdit && quickAdd.length > 0 && (
+        {canEdit && quickAdd.length > 0 && drinks.length > 0 && (
           //  הצעות, לא ברירת מחדל: הרשימה נשארת ריקה עד שלוחצים.
           <div className="mb-3 flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] font-medium text-slate-500">הוספה מהירה:</span>
@@ -4952,12 +5514,28 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
             <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-white text-gold-600 shadow-sm">
               <ShoppingCart size={22} />
             </div>
-            <p className="mt-3 text-sm font-bold text-slate-800">הרשימה עדיין ריקה</p>
+            <p className="mt-3 text-sm font-bold text-slate-800">
+              {canEdit && quickAdd.length > 0 ? "התחילו בלחיצה מהירה או הוסיפו משקה משלכם" : "הרשימה עדיין ריקה"}
+            </p>
             <p className="mx-auto mt-1 max-w-sm text-xs leading-5 text-slate-500">
               {canEdit
-                ? "הוסיפו רק את המשקאות שאתם באמת מתכננים לקנות. לכל אחד תקבעו כמות ומחיר, והמד למעלה יראה כמה אתם רחוקים מהיעד."
+                ? "הרשימה עדיין ריקה. הוסיפו רק את המשקאות שאתם באמת מתכננים לקנות. לכל אחד תקבעו כמות ומחיר, והמד למעלה יראה כמה אתם רחוקים מהיעד."
                 : "עדיין לא נוספו משקאות לרשימה."}
             </p>
+            {canEdit && quickAdd.length > 0 && (
+              <div className="mt-4 flex flex-wrap justify-center gap-1.5">
+                {quickAdd.map((suggestion) => (
+                  <button
+                    key={suggestion.label}
+                    type="button"
+                    onClick={() => createDrink(suggestion)}
+                    className="btn-secondary px-3 text-xs"
+                  >
+                    <Plus size={12} /> {suggestion.label}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : (
           /*  כל מה שיש לדעת על שורה נמצא בשורה עצמה — אין חץ ואין מגירה.
@@ -5052,7 +5630,7 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
                         onClick={() => patchDrink(l.id, { units: l.units - 1 })}
                         disabled={!canEdit || l.units <= 0}
                         aria-label={`הפחתת כמות ${l.label}`}
-                        className="grid w-9 shrink-0 place-items-center border-y border-sage-200 bg-sage-100 text-slate-700 transition hover:bg-sage-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-40"
+                        className="grid w-9 shrink-0 place-items-center border-y border-linen-300 bg-linen-100 text-slate-700 transition hover:bg-linen-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-40"
                       >
                         <Minus size={15} />
                       </button>
@@ -5070,7 +5648,7 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
                         onClick={() => patchDrink(l.id, { units: l.units + 1 })}
                         disabled={!canEdit}
                         aria-label={`הוספת כמות ${l.label}`}
-                        className="grid w-9 shrink-0 place-items-center border-y border-sage-200 bg-sage-100 text-slate-700 transition hover:bg-sage-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-40"
+                        className="grid w-9 shrink-0 place-items-center border-y border-linen-300 bg-linen-100 text-slate-700 transition hover:bg-linen-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-40"
                       >
                         <Plus size={15} />
                       </button>
@@ -5083,9 +5661,7 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
                     {/*  המתג והמחיקה נשארים יחד: בנייד, כשהתווית הארוכה לא
                         נכנסת לשורה, עדיף ששניהם ירדו יחד מאשר שהפח יישאר לבד.  */}
                     <div className="flex items-center gap-1.5">
-                      {/*  האם השורה מחושבת באלכוהול היא החלטה של המשתמש בכל
-                          סוג אריזה — גם מגש אקסל. מצב פעיל = מילוי זהב מלא,
-                          כבוי = אפור שקוף, כדי שההבדל ייקרא במבט אחד.  */}
+                      {/*  Calm status, not a gold call-to-action: most rows count, and ten gold buttons drowned the real action below.  */}
                       <button
                         type="button"
                         onClick={() => patchDrink(l.id, {
@@ -5094,16 +5670,16 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
                         })}
                         disabled={!canEdit}
                         aria-pressed={l.countsInLiters}
-                        aria-label={`${l.label} ${l.countsInLiters ? "מחושב באלכוהול" : "לא מחושב באלכוהול"}`}
-                        title={l.countsInLiters ? "מחושב באלכוהול — לחצו כדי להוציא מהחישוב" : "לא מחושב באלכוהול — לחצו כדי לכלול בחישוב"}
-                        className={`inline-flex min-h-11 shrink-0 items-center gap-1 rounded-xl px-2 text-[11px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-50 ${
+                        aria-label={`${l.label} ${l.countsInLiters ? "נכלל ביעד" : "מחוץ ליעד"}`}
+                        title={l.countsInLiters ? "נספר ביעד הליטרים — לחצו כדי להוציא מהחישוב" : "לא נספר ביעד הליטרים (למשל מיקסרים) — לחצו כדי לכלול"}
+                        className={`inline-flex min-h-11 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[11px] font-bold ring-1 ring-inset transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-50 ${
                           l.countsInLiters
-                            ? "bg-gold-500 text-slate-950 shadow-sm shadow-gold-500/30 hover:bg-gold-600"
-                            : "bg-slate-100 text-slate-500 ring-1 ring-slate-200 hover:bg-slate-200"
+                            ? "bg-sage-50 text-sage-700 ring-sage-300 hover:bg-sage-100"
+                            : "bg-linen-50 text-slate-500 ring-linen-300 hover:bg-linen-100"
                         }`}
                       >
-                        <Droplets size={13} className="shrink-0" />
-                        {l.countsInLiters ? "מחושב באלכוהול" : "לא מחושב באלכוהול"}
+                        {l.countsInLiters ? <Check size={13} className="shrink-0" /> : <Droplets size={13} className="shrink-0 opacity-60" />}
+                        {l.countsInLiters ? "נכלל ביעד" : "מחוץ ליעד"}
                       </button>
 
                       <button
@@ -5243,6 +5819,8 @@ function Seating({ guests, tables, setTables }) {
   const [search, setSearch] = useState("");
   const [catFilter, setCatFilter] = useState("all");
   const [pickerTableId, setPickerTableId] = useState(null);
+  //  Options are built only for the engaged control, so a table card never contains other tables' names.
+  const [moveMenuGuestId, setMoveMenuGuestId] = useState(null);
   const pickerDialogRef = useRef(null);
   const pickerSearchRef = useRef(null);
 
@@ -5343,6 +5921,37 @@ function Seating({ guests, tables, setTables }) {
     );
   }
 
+  function moveGuest(fromId, toId, guestId) {
+    const target = tables.find((t) => t.id === toId);
+    const g = guestById[guestId];
+    setMoveMenuGuestId(null);
+    if (!target || !g || target.guestIds.includes(guestId)) return;
+    if (seatsUsed(target) + guestSeats(g) > tableCapacity(target.type)) {
+      notify(`אין מספיק מקום פנוי בשולחן “${target.name}”`, { tone: "error" });
+      return;
+    }
+    setTables((prev) =>
+      prev.map((t) => {
+        if (t.id === fromId) return { ...t, guestIds: t.guestIds.filter((id) => id !== guestId) };
+        if (t.id === toId && !t.guestIds.includes(guestId)) return { ...t, guestIds: [...t.guestIds, guestId] };
+        return t;
+      })
+    );
+    notify(`${g.name} הועברו לשולחן “${target.name}”`, { tone: "success" });
+  }
+
+  const summary = useMemo(() => {
+    const confirmedSeats = guests
+      .filter((g) => g.rsvp === "confirmed")
+      .reduce((sum, g) => sum + guestSeats(g), 0);
+    let free = 0;
+    for (const t of tables) {
+      const used = t.guestIds.reduce((s, id) => s + (guestById[id] ? guestSeats(guestById[id]) : 0), 0);
+      free += Math.max(0, tableCapacity(t.type) - used);
+    }
+    return { confirmedSeats, seated: confirmedSeats - totalUnassignedSeats, waiting: totalUnassignedSeats, free };
+  }, [guests, tables, guestById, guestSeats, totalUnassignedSeats]);
+
   function removeTable(tableId) {
     const t = tables.find((x) => x.id === tableId);
     confirmDialog({
@@ -5425,13 +6034,27 @@ function Seating({ guests, tables, setTables }) {
         }
       />
 
+      <div data-testid="seating-summary" className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
+        {[
+          { label: "מקומות מאושרים", value: summary.confirmedSeats, tone: "bg-white/80 text-slate-800 ring-slate-200" },
+          { label: "שובצו לשולחנות", value: summary.seated, tone: "bg-sage-50/70 text-sage-800 ring-sage-200" },
+          { label: "ממתינים לשיבוץ", value: summary.waiting, tone: summary.waiting > 0 ? "bg-amber-50/80 text-amber-800 ring-amber-200" : "bg-sage-50/70 text-sage-800 ring-sage-200" },
+          { label: "מקומות פנויים בשולחנות", value: summary.free, tone: "bg-linen-50 text-slate-700 ring-linen-300" },
+        ].map((tile) => (
+          <div key={tile.label} className={`rounded-2xl px-3 py-2.5 ring-1 ${tile.tone}`}>
+            <p className="text-2xl font-extrabold leading-none tabular-nums">{tile.value}</p>
+            <p className="mt-1 text-[11px] font-medium leading-tight opacity-80 sm:text-xs">{tile.label}</p>
+          </div>
+        ))}
+      </div>
+
       <div
         role="note"
         data-testid="seating-rsvp-rule"
         data-tour="seating-rsvp-rule"
-        className="mb-4 flex items-start gap-2 rounded-xl border border-sky-200 bg-sky-50 px-3 py-2.5 text-sm text-sky-900"
+        className="mb-4 flex items-start gap-1.5 px-1 text-xs text-slate-500"
       >
-        <CheckCircle2 size={17} className="mt-0.5 shrink-0 text-sky-700" />
+        <CheckCircle2 size={14} className="mt-px shrink-0 text-sky-600" />
         <span>אפשר לשבץ רק מוזמנים בסטטוס “אישרו הגעה”. ממתינים, מתלבטים ומי שלא מגיעים לא יופיעו בבורר.</span>
       </div>
 
@@ -5549,7 +6172,7 @@ function Seating({ guests, tables, setTables }) {
                         notConfirmed ? "bg-amber-50 ring-1 ring-amber-200" : "bg-slate-50"
                       }`}
                     >
-                      <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                      <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
                         <span className={notConfirmed ? "text-slate-400 line-through decoration-slate-300" : "text-slate-700"}>
                           {g.name}
                         </span>
@@ -5561,6 +6184,31 @@ function Seating({ guests, tables, setTables }) {
                           </span>
                         )}
                       </span>
+                      {canEdit && !notConfirmed && tables.length > 1 && (
+                        <div className="relative -my-1.5 grid h-11 w-11 shrink-0 place-items-center rounded-lg text-slate-400 transition focus-within:ring-2 focus-within:ring-gold-400 hover:bg-linen-100 hover:text-slate-700">
+                          <ArrowLeftRight size={15} aria-hidden="true" />
+                          <select
+                            value=""
+                            onPointerDown={() => setMoveMenuGuestId(id)}
+                            onFocus={() => setMoveMenuGuestId(id)}
+                            onBlur={() => setMoveMenuGuestId(null)}
+                            onChange={(e) => e.target.value && moveGuest(t.id, Number(e.target.value), id)}
+                            aria-label={`העברת ${g.name} לשולחן אחר`}
+                            title="העברה לשולחן אחר"
+                            className="absolute inset-0 h-full w-full cursor-pointer appearance-none opacity-0"
+                          >
+                            <option value="">העברה לשולחן…</option>
+                            {moveMenuGuestId === id && tables.filter((other) => other.id !== t.id).map((other) => {
+                              const room = tableCapacity(other.type) - seatsUsed(other);
+                              return (
+                                <option key={other.id} value={other.id} disabled={room < guestSeats(g)}>
+                                  {other.name} · {room > 0 ? `${room} פנויים` : "מלא"}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        </div>
+                      )}
                       <button
                         onClick={() => unassign(t.id, id)}
                         aria-label={`הסרת ${g.name} מהשולחן`}
@@ -5666,7 +6314,7 @@ function Seating({ guests, tables, setTables }) {
                   <li key={g.id}>
                     <button
                       onClick={() => assign(pickerTable.id, g.id)}
-                      className="flex min-h-12 w-full items-center justify-between gap-2 rounded-lg border border-sage-300 bg-sage-50 px-3 py-2.5 text-right text-sm shadow-sm transition hover:border-gold-400 hover:bg-gold-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+                      className="flex min-h-12 w-full items-center justify-between gap-2 rounded-xl border border-linen-300 bg-linen-50 px-3 py-2.5 text-right text-sm shadow-sm transition hover:border-gold-400 hover:bg-gold-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
                     >
                       <span className="flex items-center gap-2">
                         <span className="font-semibold text-slate-800">{g.name}</span>
@@ -5805,10 +6453,14 @@ function DueDateField({ value, onChange, label, clearLabel, disabled = false, in
   );
 }
 
-function ChecklistRow({ item, canEdit, categories, assignees, onToggle, onRename, onAssign, onPatch, onDelete }) {
+function ChecklistRow({ item, canEdit, categories, assignees, open = false, onToggleOpen, onToggle, onRename, onAssign, onPatch, onDelete }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.title);
+  const detailsId = `task-details-${item.id}`;
   const dueStatus = taskDueStatus(item.dueDate, item.done);
+  const dueShort = isValidIsoDate(item.dueDate || "")
+    ? new Date(`${item.dueDate}T00:00:00`).toLocaleDateString("he-IL", { day: "numeric", month: "numeric", year: "2-digit" })
+    : "";
 
   function commit() {
     const clean = draft.trim();
@@ -5822,7 +6474,7 @@ function ChecklistRow({ item, canEdit, categories, assignees, onToggle, onRename
 
   return (
     <li
-      className={`grid min-w-0 grid-cols-2 items-center gap-2 rounded-2xl border px-3 py-2 transition lg:grid-cols-[minmax(0,1.6fr)_minmax(0,.8fr)_minmax(0,.7fr)_minmax(0,.8fr)_minmax(0,1.2fr)_auto] ${
+      className={`grid min-w-0 grid-cols-2 items-center gap-2 rounded-2xl border px-3 py-2 transition lg:grid-cols-[minmax(0,1.6fr)_minmax(0,.8fr)_minmax(0,.7fr)_minmax(12.5rem,.9fr)_minmax(0,1.2fr)_auto] ${
         item.done
           ? "border-sage-200/70 bg-sage-50/50"
           : dueStatus === "overdue"
@@ -5832,7 +6484,8 @@ function ChecklistRow({ item, canEdit, categories, assignees, onToggle, onRename
     >
       {/*  שטח הלחיצה הוא ה-label כולו ולא רק הריבוע — 44px בגובה, כדי
           שסימון משימה בטלפון לא ידרוש כיוון עדין.  */}
-      <label className="col-span-2 flex min-h-11 min-w-0 cursor-pointer items-center gap-2.5 lg:col-span-1">
+      <div className="col-span-2 flex min-w-0 items-center gap-1 lg:col-span-1">
+      <label className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5">
         <input
           type="checkbox"
           checked={item.done}
@@ -5876,7 +6529,39 @@ function ChecklistRow({ item, canEdit, categories, assignees, onToggle, onRename
           </span>
         )}
       </label>
+      <button
+        type="button"
+        onClick={() => onToggleOpen(item.id)}
+        aria-expanded={open}
+        aria-controls={detailsId}
+        aria-label={`פרטי המשימה "${item.title}"`}
+        className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-slate-500 transition hover:bg-linen-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 lg:hidden"
+      >
+        <ChevronDown size={18} className={`transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
+      </button>
+      </div>
 
+      {!open && (
+        <div className="col-span-2 -mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5 ps-8 lg:hidden">
+          <AssigneeBadge value={item.assignee} options={assignees} />
+          {dueShort && (
+            <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-semibold ring-1 ring-inset ${
+              dueStatus === "overdue" ? "bg-rose-50 text-rose-700 ring-rose-200" : "bg-linen-50 text-slate-600 ring-linen-300"
+            }`}>
+              <CalendarDays size={11} />
+              {dueShort}
+            </span>
+          )}
+          {item.notes?.trim() && (
+            <span className="inline-flex items-center gap-1 rounded-full bg-linen-50 px-2 py-1 text-xs font-medium text-slate-500 ring-1 ring-inset ring-linen-300">
+              <FileText size={11} /> הערה
+            </span>
+          )}
+        </div>
+      )}
+
+      {/*  Below lg the fields open on demand; on lg `contents` returns them to the row's table grid.  */}
+      <div id={detailsId} className={`${open ? "grid animate-fade-in-up" : "hidden"} col-span-2 min-w-0 grid-cols-2 items-center gap-2 border-t border-slate-200/70 pt-2 lg:contents`}>
       <label className="min-w-0 text-xs font-medium text-slate-500">
         קטגוריה
         <select value={item.category || "כללי"} disabled={!canEdit} onChange={(event) => onPatch(item.id, { category: event.target.value })} aria-label={`קטגוריה — ${item.title}`} className="mt-1 min-h-11 w-full min-w-0 rounded-lg border border-slate-200 bg-white px-2 text-base text-slate-700 outline-none focus:border-gold-400 disabled:bg-slate-50 sm:pointer-fine:text-sm">
@@ -5940,6 +6625,7 @@ function ChecklistRow({ item, canEdit, categories, assignees, onToggle, onRename
           </>
         )}
       </div>
+      </div>
     </li>
   );
 }
@@ -5953,6 +6639,15 @@ function Checklist({ items, setItems, options, setOptions }) {
   const [form, setForm] = useState({ title: "", category: options.categories[0], assignee: options.assignees[0].key, notes: "", dueDate: "" });
   const [isAddTaskOpen, setIsAddTaskOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
+  //  Held here, not in the row: a category change moves the row to another group and remounts it.
+  const [openTaskIds, setOpenTaskIds] = useState(() => new Set());
+  const toggleTaskOpen = useCallback((id) => {
+    setOpenTaskIds((current) => {
+      const next = new Set(current);
+      if (!next.delete(id)) next.add(id);
+      return next;
+    });
+  }, []);
   const addTaskToggleRef = useRef(null);
   const taskNameRef = useRef(null);
   const addTaskTouched = useRef(false);
@@ -6143,8 +6838,8 @@ function Checklist({ items, setItems, options, setOptions }) {
 
   const pct = stats.total ? Math.round((stats.done / stats.total) * 100) : 0;
   const filterSelect = (active) =>
-    `min-h-12 w-full min-w-0 appearance-none rounded-lg border-2 py-2 ps-3 pe-9 text-base font-medium text-slate-700 outline-none transition focus:border-gold-500 focus:ring-2 focus:ring-gold-200 sm:pointer-fine:text-sm ${
-      active ? "border-gold-400 bg-gold-50" : "border-sage-200 bg-sage-50 hover:border-sage-400"
+    `min-h-12 w-full min-w-0 appearance-none rounded-xl border py-2 ps-3 pe-9 text-base font-medium text-slate-700 outline-none transition focus:border-gold-500 focus:ring-2 focus:ring-gold-200 sm:pointer-fine:text-sm ${
+      active ? "border-gold-400 bg-gold-50" : "border-[#dcd2c0] bg-linen-50 hover:border-linen-400"
     }`;
   const activeFilterCount = Number(Boolean(query.trim())) + Number(categoryFilter !== "all") + Number(assigneeFilter !== "all") + Number(hideDone);
   const chip = (on) =>
@@ -6159,13 +6854,13 @@ function Checklist({ items, setItems, options, setOptions }) {
           subtitle="כל מה שצריך לסגור עד היום הגדול, במקום אחד"
           action={canEdit && (
             <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
-              <button type="button" onClick={() => setManagerOpen(true)} className="btn-primary"><Settings2 size={17} className="shrink-0" /> ניהול קטגוריות ושיוך</button>
+              <button type="button" onClick={() => setManagerOpen(true)} className="btn-secondary"><Settings2 size={17} className="shrink-0" /> ניהול קטגוריות ושיוך</button>
             {items.length > 0 && (
               <button
                 onClick={loadTemplate}
                 className="btn-secondary"
               >
-                <Sparkles size={17} className="shrink-0 text-sage-600" />
+                <Sparkles size={17} className="shrink-0 text-gold-600" />
                 הוספת הרשימה המומלצת
               </button>
             )}
@@ -6297,7 +6992,7 @@ function Checklist({ items, setItems, options, setOptions }) {
 
           <div data-tour="checklist-filters" className="mb-4 border-y border-slate-200 bg-slate-50/80 px-3 py-3">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <p className="flex items-center gap-2 text-sm font-bold text-slate-700"><Filter size={16} className="text-sage-600" /> חיפוש וסינון</p>
+              <p className="flex items-center gap-2 text-sm font-bold text-slate-700"><Filter size={16} className="text-gold-600" /> חיפוש וסינון</p>
               {activeFilterCount > 0 && <span className="rounded-full bg-gold-100 px-2.5 py-1 text-xs font-semibold text-gold-700">{activeFilterCount === 1 ? "מסנן פעיל" : `${activeFilterCount} מסננים פעילים`}</span>}
             </div>
             <div className="grid grid-cols-2 items-end gap-2 lg:flex lg:flex-wrap">
@@ -6318,7 +7013,7 @@ function Checklist({ items, setItems, options, setOptions }) {
                 <option value="all">כל הקטגוריות</option>
                 {categories.map((category) => <option key={category} value={category}>{category}</option>)}
               </select>
-              <ChevronDown size={17} className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 ${categoryFilter !== "all" ? "text-gold-700" : "text-sage-600"}`} />
+              <ChevronDown size={17} className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 ${categoryFilter !== "all" ? "text-gold-700" : "text-slate-500"}`} />
               </span>
             </label>
             <label className="min-w-0 space-y-1">
@@ -6328,7 +7023,7 @@ function Checklist({ items, setItems, options, setOptions }) {
                 <option value="all">כל השיוכים</option>
                 {assignees.map((option) => <option key={option.key} value={option.key}>{option.label}</option>)}
               </select>
-              <ChevronDown size={17} className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 ${assigneeFilter !== "all" ? "text-gold-700" : "text-sage-600"}`} />
+              <ChevronDown size={17} className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 ${assigneeFilter !== "all" ? "text-gold-700" : "text-slate-500"}`} />
               </span>
             </label>
             <button onClick={() => setHideDone((v) => !v)} aria-pressed={hideDone} className={chip(hideDone)}>
@@ -6373,6 +7068,8 @@ function Checklist({ items, setItems, options, setOptions }) {
                           canEdit={canEdit}
                           categories={categories}
                           assignees={assignees}
+                          open={openTaskIds.has(item.id)}
+                          onToggleOpen={toggleTaskOpen}
                           onToggle={toggle}
                           onRename={rename}
                           onAssign={assign}
@@ -6672,20 +7369,29 @@ function Vendors({
         />
 
         <div className="flex flex-wrap gap-2">
-          {vendors.map((v) => (
-            <button
-              key={v.id}
-              onClick={() => setOpenId(v.id)}
-              aria-pressed={openId === v.id}
-              className={`filter-chip ${
-                openId === v.id
-                  ? "filter-chip-active"
-                  : ""
-              }`}
-            >
-              {v.name}
-            </button>
-          ))}
+          {vendors.map((v) => {
+            const openTasks = v.tasks.filter((t) => t.status !== "done").length;
+            return (
+              <button
+                key={v.id}
+                onClick={() => setOpenId(v.id)}
+                aria-pressed={openId === v.id}
+                aria-label={openTasks ? `${v.name}, ${openTasks} משימות פתוחות` : undefined}
+                className={`filter-chip ${
+                  openId === v.id
+                    ? "filter-chip-active"
+                    : ""
+                }`}
+              >
+                {v.name}
+                {openTasks > 0 && (
+                  <span aria-hidden="true" data-testid="vendor-open-tasks" className="grid h-5 min-w-5 place-items-center rounded-full bg-amber-100 px-1.5 text-[11px] font-bold text-amber-800 ring-1 ring-amber-300">
+                    {openTasks}
+                  </span>
+                )}
+              </button>
+            );
+          })}
         </div>
       </Card>
 
@@ -6730,22 +7436,15 @@ function Vendors({
                 <div className="space-y-4">
                   {/*  min-w-0: פריט flex לא מתכווץ מתחת לרוחב הטבעי של input,
                       ובלעדיו כרטיס הספק גלש אל מחוץ למסך ב-320px.  */}
-                  <div className="flex items-center gap-2">
+                  <label className="group -mx-2 flex items-center gap-2 rounded-xl px-2 transition focus-within:bg-white focus-within:ring-2 focus-within:ring-gold-300 hover:bg-linen-50">
                     <input
                       value={v.name}
                       onChange={(e) => updateVendor(v.id, { name: e.target.value })}
                       aria-label="שם הספק"
-                      className="min-h-11 w-full min-w-0 bg-transparent text-xl font-bold text-slate-800 outline-none sm:pointer-fine:min-h-0"
+                      className="min-h-11 w-full min-w-0 bg-transparent text-xl font-bold text-slate-800 outline-none"
                     />
-                    <button
-                      onClick={() => removeVendor(v.id)}
-                      aria-label="מחיקת ספק"
-                      title="מחיקת ספק"
-                      className="btn-icon-danger"
-                    >
-                      <Trash2 size={18} />
-                    </button>
-                  </div>
+                    {canEdit && <Pencil size={15} aria-hidden="true" className="shrink-0 text-slate-300 transition group-hover:text-gold-600" />}
+                  </label>
                   <input
                     value={v.type}
                     onChange={(e) => updateVendor(v.id, { type: e.target.value })}
@@ -6819,6 +7518,18 @@ function Vendors({
                       {fmt(balance)}
                     </p>
                   </div>
+
+                  {canEdit && (
+                    <div className="border-t border-slate-200/70 pt-3">
+                      <button
+                        type="button"
+                        onClick={() => removeVendor(v.id)}
+                        className="btn-ghost w-full text-xs text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+                      >
+                        <Trash2 size={15} /> מחיקת ספק זה
+                      </button>
+                    </div>
+                  )}
                 </div>
               </Card>
 
@@ -6861,7 +7572,7 @@ function Vendors({
                         onClick={() => addTask(v.id)}
                         title="הוספת משימה"
                         aria-label="הוספת משימה"
-                        className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-gold-500 text-white transition hover:bg-gold-600"
+                        className="grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-gold-600 bg-gold-500 text-slate-950 shadow-sm shadow-gold-500/25 transition hover:bg-gold-600"
                       >
                         <Plus size={18} />
                       </button>
@@ -7618,12 +8329,14 @@ function Finance({ budget, setBudget, vendors = [], guests, budgetGoal, setBudge
             <div>
               <p className="text-sm font-semibold text-slate-700">
                 <EditableText
+                  subtleIcon
                   value={L.goalTitle}
                   onCommit={(v) => updateLabel("goalTitle", v)}
                 />
               </p>
               <p className="text-xs text-slate-400">
                 <EditableText
+                  subtleIcon
                   value={L.goalSubtitle}
                   onCommit={(v) => updateLabel("goalSubtitle", v)}
                 />
@@ -7651,16 +8364,16 @@ function Finance({ budget, setBudget, vendors = [], guests, budgetGoal, setBudge
               כמה כבר שולם, וכמה עוד צריך לשלם.  */}
           <div className="grid grid-cols-3 gap-2 sm:gap-3">
             <BudgetFigure
-              label={<EditableText value={L.statCost} onCommit={(v) => updateLabel("statCost", v)} />}
+              label={<EditableText subtleIcon value={L.statCost} onCommit={(v) => updateLabel("statCost", v)} />}
               value={fmt(totals.cost)}
             />
             <BudgetFigure
-              label={<EditableText value={L.statPaid} onCommit={(v) => updateLabel("statPaid", v)} />}
+              label={<EditableText subtleIcon value={L.statPaid} onCommit={(v) => updateLabel("statPaid", v)} />}
               value={fmt(totals.paid)}
               tone="sage"
             />
             <BudgetFigure
-              label={<EditableText value={L.statRemaining} onCommit={(v) => updateLabel("statRemaining", v)} />}
+              label={<EditableText subtleIcon value={L.statRemaining} onCommit={(v) => updateLabel("statRemaining", v)} />}
               value={fmt(totals.remaining)}
               tone="gold"
             />
@@ -7700,7 +8413,7 @@ function Finance({ budget, setBudget, vendors = [], guests, budgetGoal, setBudge
               נתון משלהן — הן מופיעות רק כשבאמת נרשמו.  */}
           {totals.income > 0 && (
             <p className="text-xs text-slate-500">
-              <EditableText value={L.statIncome} onCommit={(v) => updateLabel("statIncome", v)} />
+              <EditableText subtleIcon value={L.statIncome} onCommit={(v) => updateLabel("statIncome", v)} />
               :{" "}
               <b className="tabular-nums text-slate-700">{fmt(totals.income)}</b>
               {" · "}
@@ -7718,12 +8431,14 @@ function Finance({ budget, setBudget, vendors = [], guests, budgetGoal, setBudge
           icon={PiggyBank}
           title={
             <EditableText
+              subtleIcon
               value={L.sectionTitle}
               onCommit={(v) => updateLabel("sectionTitle", v)}
             />
           }
           subtitle={
             <EditableText
+              subtleIcon
               value={L.sectionSubtitle}
               onCommit={(v) => updateLabel("sectionSubtitle", v)}
             />
@@ -7822,24 +8537,28 @@ function Finance({ budget, setBudget, vendors = [], guests, budgetGoal, setBudge
                 <th className="w-8 px-2 py-2"></th>
                 <th className="px-3 py-2 font-semibold">
                   <EditableText
+                    subtleIcon
                     value={L.colCategory}
                     onCommit={(v) => updateLabel("colCategory", v)}
                   />
                 </th>
                 <th className="px-3 py-2 font-semibold">
                   <EditableText
+                    subtleIcon
                     value={L.colCost}
                     onCommit={(v) => updateLabel("colCost", v)}
                   />
                 </th>
                 <th className="px-3 py-2 font-semibold">
                   <EditableText
+                    subtleIcon
                     value={L.colPaid}
                     onCommit={(v) => updateLabel("colPaid", v)}
                   />
                 </th>
                 <th className="px-3 py-2 font-semibold">
                   <EditableText
+                    subtleIcon
                     value={L.colRemaining}
                     onCommit={(v) => updateLabel("colRemaining", v)}
                   />
@@ -7992,23 +8711,27 @@ function Finance({ budget, setBudget, vendors = [], guests, budgetGoal, setBudge
                       </div>
                     </td>
                     <td className="px-3 py-3 text-left">
-                      <div className="flex items-center justify-end gap-0.5">
-                        <button
-                          onClick={() => moveItem(b.id, -1)}
-                          disabled={idx === 0}
-                          title="העברה למעלה"
-                          className="btn-icon"
-                        >
-                          <ChevronUp size={16} />
-                        </button>
-                        <button
-                          onClick={() => moveItem(b.id, 1)}
-                          disabled={idx === budget.length - 1}
-                          title="העברה למטה"
-                          className="btn-icon"
-                        >
-                          <ChevronDown size={16} />
-                        </button>
+                      <div className="flex items-center justify-end gap-1">
+                        <div className="flex flex-col">
+                          <button
+                            onClick={() => moveItem(b.id, -1)}
+                            disabled={idx === 0}
+                            title="העברה למעלה"
+                            aria-label={`העברת ${b.category} למעלה`}
+                            className="grid h-5 w-7 place-items-center rounded-md text-slate-400 transition hover:bg-linen-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-25"
+                          >
+                            <ChevronUp size={14} />
+                          </button>
+                          <button
+                            onClick={() => moveItem(b.id, 1)}
+                            disabled={idx === budget.length - 1}
+                            title="העברה למטה"
+                            aria-label={`העברת ${b.category} למטה`}
+                            className="grid h-5 w-7 place-items-center rounded-md text-slate-400 transition hover:bg-linen-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-25"
+                          >
+                            <ChevronDown size={14} />
+                          </button>
+                        </div>
                         <button
                           onClick={() => removeItem(b.id)}
                           title="מחיקת סעיף"
@@ -8237,7 +8960,7 @@ function Finance({ budget, setBudget, vendors = [], guests, budgetGoal, setBudge
       <aside
         aria-label="סיכום תקציב קבוע"
         data-tour="finance-mobile-totals"
-        className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-200 bg-white/95 px-3 pt-2.5 pb-[calc(env(safe-area-inset-bottom)+0.75rem)] shadow-[0_-8px_24px_rgba(15,23,42,0.12)] backdrop-blur-xl lg:hidden"
+        className="fixed inset-x-0 bottom-[calc(3.75rem+env(safe-area-inset-bottom))] z-20 border-t border-slate-200 bg-white/95 px-3 pt-2 pb-2.5 shadow-[0_-8px_24px_rgba(15,23,42,0.08)] backdrop-blur-xl lg:hidden"
       >
         <p className="mb-1.5 text-[11px] font-bold text-slate-500">סיכום תקציב</p>
         <div className="grid grid-cols-3 gap-1.5 text-center">
@@ -8541,7 +9264,7 @@ function readLegacyDatasets() {
   }
 
   const settings = {};
-  for (const key of ["budgetGoal", "financeLabels", "categories", "couple", "weddingDate", "countdownBackgroundUrl"]) {
+  for (const key of ["budgetGoal", "financeLabels", "categories", "couple", "weddingDate", "countdownBackgroundUrl", "guestFields"]) {
     const value = loadStored(STORAGE_ROOT, key, null);
     if (value != null) settings[key] = value;
   }
@@ -8947,7 +9670,7 @@ function LoginScreen() {
   const [passkeyWarm, setPasskeyWarm] = useState(() => passkeyLoginWarm(passkeyEmail || undefined));
   //  ההדרכה אינה נפתחת לבד: השכבה שלה חוסמת את כפתור ההתחברות,
   //  ומשתמש חוזר שרק רוצה להתחבר נתקל במסך שנראה תקוע. הכפתור
-  //  “הדרכה: איך פותחים חשבון” נשאר זמין למי שמעוניין.
+  //  “איך פותחים חשבון?” נשאר זמין למי שמעוניין.
   const [tourOn, setTourOn] = useState(false);
   //  זהות יציבה: הסיור מודד מחדש בכל שינוי של אובייקט השלב, ומערך
   //  חדש בכל רנדור היה מכניס אותו ללולאת מדידה אינסופית.
@@ -9064,6 +9787,30 @@ function LoginScreen() {
       }
       onSubmit={submit}
     >
+      {!forgot && (
+        <div data-tour="auth-toggle" role="group" aria-label="התחברות או פתיחת חשבון" className="grid grid-cols-2 gap-1 rounded-2xl bg-linen-100 p-1 ring-1 ring-linen-200">
+          {[
+            ["signin", "התחברות"],
+            ["signup", "פתיחת חשבון"],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              data-auth-mode={key}
+              aria-pressed={mode === key}
+              onClick={() => mode !== key && switchMode(key)}
+              className={`min-h-11 rounded-xl px-3 text-sm font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 ${
+                mode === key
+                  ? "bg-white text-slate-900 shadow-sm ring-1 ring-linen-300"
+                  : "text-slate-500 hover:bg-linen-50 hover:text-slate-800"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
       {hasInvite && (
         /*  הנוסח הקודם היה "התחברו או הירשמו עם אותה כתובת מייל שעבורה
             נוצרה ההזמנה" — וזה נקרא כאילו מדובר בכתובת של מי ששלח. ההרשאה
@@ -9113,14 +9860,26 @@ function LoginScreen() {
       )}
 
       {!forgot && (
-        <label className="block space-y-1">
-          <span className="text-xs font-medium text-slate-500">סיסמה</span>
+        <div className="space-y-1">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="auth-password" className="text-xs font-medium text-slate-500">סיסמה</label>
+            {!signup && (
+              <button
+                type="button"
+                onClick={() => switchMode("forgot")}
+                className="-my-2.5 inline-flex min-h-11 items-center rounded-lg px-1.5 text-xs font-semibold text-gold-700 transition hover:text-gold-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+              >
+                שכחתי סיסמה
+              </button>
+            )}
+          </div>
           <div
             data-tour="auth-password"
             className="flex items-center gap-2 rounded-xl bg-white px-3 py-2.5 ring-1 ring-slate-200 focus-within:ring-gold-400"
           >
             <Lock size={16} className="text-slate-400" />
             <input
+              id="auth-password"
               type="password"
               required
               minLength={signup ? 8 : undefined}
@@ -9137,7 +9896,7 @@ function LoginScreen() {
               לפחות 8 תווים. אל תשתמשו בסיסמה שכבר בשימוש באתר אחר.
             </span>
           )}
-        </label>
+        </div>
       )}
 
       {/*  צירוף בן/בת הזוג כבר בהרשמה חוסך את כל מסלול ההזמנה (קישור,
@@ -9209,35 +9968,26 @@ function LoginScreen() {
       )}
 
       {/*  min-h-11: קישורי טקסט בגובה של שורה אחת קטנים מדי ללחיצה באצבע.  */}
-      <div className="space-y-1">
-        <button
-          type="button"
-          onClick={() => switchMode(signup || forgot ? "signin" : "signup")}
-          data-tour="auth-toggle"
-          className="btn-secondary w-full text-xs"
-        >
-          {signup || forgot ? "יש לי כבר חשבון – להתחברות" : "אין לי חשבון – להרשמה"}
-        </button>
-
-        {!forgot && !signup && (
+      <div className="flex flex-wrap items-center justify-center gap-x-4 border-t border-slate-200/70 pt-2">
+        {forgot && (
           <button
             type="button"
-            onClick={() => switchMode("forgot")}
-            className="btn-ghost w-full text-xs"
+            onClick={() => switchMode("signin")}
+            className="inline-flex min-h-11 items-center gap-1 rounded-lg px-2 text-xs font-semibold text-gold-700 transition hover:text-gold-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
           >
-            שכחתי סיסמה
+            <ChevronRight size={14} />
+            חזרה להתחברות
           </button>
         )}
-
         {/*  ההדרכה נשארת זמינה גם אחרי שסגרו אותה פעם אחת — מי שחוזר
             אחרי חודשיים לא זוכר, ואין דרך אחרת להחזיר אותה במסך הזה.  */}
         <button
           type="button"
           onClick={() => setTourOn(true)}
-          className="btn-ghost w-full text-xs"
+          className="inline-flex min-h-11 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-slate-500 transition hover:text-slate-800 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
         >
           <HelpCircle size={14} />
-          הדרכה: איך פותחים חשבון
+          איך פותחים חשבון?
         </button>
       </div>
 
@@ -9811,6 +10561,8 @@ function WeddingApp({
     loadStored(tourStoragePrefix, "tourInviteDismissed", false) === true
   ));
   const tourStatus = tourProgress[active];
+  // The invitation banner is offered once per user; the per-screen help button stays available.
+  const tourInviteSeen = Object.keys(tourProgress).length > 0;
   useEffect(() => {
     saveTourProgress(tourUserId, tourProgress);
   }, [tourUserId, tourProgress]);
@@ -9991,6 +10743,11 @@ function WeddingApp({
   );
   const [alcohol, setAlcohol] = usePersistentState("alcoholCalc", initialAlcohol);
   const alcoholSyncedRef = useRef(null);
+  const [storedGuestFields, setStoredGuestFields] = usePersistentState("guestFields", null);
+  const guestFields = useMemo(() => normalizeGuestFields(storedGuestFields), [storedGuestFields]);
+  const guestFieldsSyncedRef = useRef(null);
+  //  Saves run one after another: an older save finishing late must never overwrite a newer field list.
+  const guestFieldsSaveChainRef = useRef(Promise.resolve());
   //  שמות בני הזוג. במצב ענן הם חיים על רשומת החתונה עצמה, ולכן הם מסתנכרנים
   //  בין מכשירים ונראים גם למי שהחתונה שותפה איתו. במצב localStorage בלבד אין
   //  רשומת חתונה, ולכן נשמרת ברירת המחדל ההיסטורית של הדמו.
@@ -10329,8 +11086,8 @@ function WeddingApp({
             const legacySettings = acceptedLegacy.settings || {};
             const scopedSettings = Object.fromEntries(
               Object.entries(legacySettings).filter(([key]) =>
-                ["budgetGoal", "financeLabels", "categories", "countdownBackgroundUrl"].includes(key)
-              )
+                ["budgetGoal", "financeLabels", "categories", "countdownBackgroundUrl", "guestFields"].includes(key)
+              ).map(([key, value]) => [key, key === "guestFields" ? normalizeGuestFields(value) : value])
             );
             if (Object.keys(scopedSettings).length) {
               await saveWeddingSettings(weddingId, scopedSettings);
@@ -10361,7 +11118,8 @@ function WeddingApp({
               }
             }
             for (const [key, value] of Object.entries(scopedSettings)) {
-              if (JSON.stringify(verified.settings?.[key]) !== JSON.stringify(value)) {
+              const saved = key === "guestFields" ? normalizeGuestFields(verified.settings?.[key]) : verified.settings?.[key];
+              if (JSON.stringify(saved) !== JSON.stringify(value)) {
                 throw new Error(`Legacy migration verification failed for settings.${key}`);
               }
             }
@@ -10427,6 +11185,23 @@ function WeddingApp({
             saveWeddingSettings(weddingId, { alcohol })
               .then(() => { alcoholSyncedRef.current = uploaded; })
               .catch((err) => console.error("Failed to upload alcohol calculator:", err));
+          }
+          if (s.guestFields) {
+            const remoteFields = normalizeGuestFields(s.guestFields);
+            guestFieldsSyncedRef.current = JSON.stringify(remoteFields);
+            setStoredGuestFields(remoteFields);
+          } else {
+            const defaults = JSON.stringify(normalizeGuestFields(null));
+            guestFieldsSyncedRef.current = defaults;
+            //  Fields kept on this device but never saved (e.g. offline) are uploaded, like the alcohol list.
+            if (canEdit && JSON.stringify(guestFields) !== defaults) {
+              const uploaded = JSON.stringify(guestFields);
+              guestFieldsSaveChainRef.current = guestFieldsSaveChainRef.current.then(() =>
+                saveWeddingSettings(weddingId, { guestFields })
+                  .then(() => { guestFieldsSyncedRef.current = uploaded; })
+                  .catch((err) => console.error("Failed to upload guest fields:", err))
+              );
+            }
           }
         }
         prevIdsRef.current = {
@@ -10790,6 +11565,26 @@ function WeddingApp({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [alcohol, syncRetry]);
 
+  //  Field definitions are shared wedding settings, synced like the alcohol calculator.
+  useEffect(() => {
+    if (!cloudEnabled || !canEdit || !mayGuests || !settingsReadyRef.current) return;
+    const json = JSON.stringify(guestFields);
+    if (json === guestFieldsSyncedRef.current) return;
+    const timer = setTimeout(() => {
+      guestFieldsSaveChainRef.current = guestFieldsSaveChainRef.current.then(async () => {
+        try {
+          await saveWeddingSettings(weddingId, { guestFields });
+          guestFieldsSyncedRef.current = json;
+        } catch (err) {
+          console.error("Cloud sync failed (guest fields):", err);
+          scheduleSyncRetry();
+        }
+      });
+    }, 800);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [guestFields, syncRetry]);
+
   // Show a subtle "saved" indicator whenever data changes.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -10846,6 +11641,7 @@ function WeddingApp({
           checklistOptions,
           budgetGoal,
           alcohol,
+          guestFields,
           backup: await backupPayload(),
         },
         coupleTitle || activeWedding?.name
@@ -10899,6 +11695,7 @@ function WeddingApp({
         budgetGoal,
         checklistOptions,
         alcohol,
+        guestFields,
         financeLabels,
         categories,
         countdownBackgroundUrl,
@@ -11114,6 +11911,8 @@ function WeddingApp({
       if (typeof s.budgetGoal === "number") setBudgetGoal(s.budgetGoal);
       if (s.alcohol && typeof s.alcohol === "object" && !Array.isArray(s.alcohol))
         setAlcohol(normalizeAlcohol(s.alcohol));
+      if (s.guestFields && typeof s.guestFields === "object")
+        setStoredGuestFields(normalizeGuestFields(s.guestFields));
       if (typeof s.countdownBackgroundUrl === "string")
         setCountdownBackgroundUrl(s.countdownBackgroundUrl);
       if (s.financeLabels && typeof s.financeLabels === "object")
@@ -11315,27 +12114,22 @@ function WeddingApp({
         onOpenMembers={() => setMembersOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
       />
+      <MobileTabBar
+        active={active}
+        navItems={navItems}
+        onChange={goTo}
+        onOpenMenu={() => setSidebarOpen(true)}
+        menuOpen={sidebarOpen}
+      />
 
       {/*  `overflow-x-clip` ולא `overflow-x-hidden`: שניהם חותכים גלישה
           אופקית, אבל `hidden` הופך את האלמנט למכול גלילה ומשבית
           כל `sticky` שבפנים (מתג הטאבים של המוזמנים).
           `min-w-0` הכרחי כאן — בלי מכול גלילה, פריט flex לא מוכן להצטמצם
           מתחת לרוחב התוכן שלו, והמסך היה נהיה רחב מהחלון.  */}
-      <main className="min-w-0 flex-1 overflow-x-clip">
+      <main className="min-w-0 flex-1 overflow-x-clip pb-[calc(3.75rem+env(safe-area-inset-bottom))] lg:pb-0">
         {/* Top bar (mobile) */}
         <header className="sticky top-0 z-20 flex items-center gap-2 border-b border-white/40 bg-white/60 px-4 py-3 backdrop-blur-xl sm:gap-3 lg:px-8 lg:py-4">
-          {/*  ההמבורגר ראשון, כלומר בצד ימין ב-RTL - באותו צד שממנו נפתחת
-              המגירה. כשהוא ישב בקצה הנגדי הפתיחה נראתה כאילו היא מגיעה
-              מהכיוון הלא נכון.  */}
-          <button
-            onClick={() => setSidebarOpen(true)}
-            title="פתיחת התפריט"
-            aria-label="פתיחת תפריט הניווט"
-            aria-expanded={sidebarOpen}
-            className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-white text-slate-600 shadow-sm ring-1 ring-slate-200 lg:hidden"
-          >
-            <Menu size={20} />
-          </button>
           <div className="flex min-w-0 flex-1 items-center gap-3">
             {sidebarCollapsed && (
               <button
@@ -11432,12 +12226,12 @@ function WeddingApp({
                 <button
                   onClick={() => setBackupMenuOpen((v) => !v)}
                   title="פעולות נוספות – גיבוי, אקסל ויציאה"
-                  aria-label="פעולות נוספות"
+                  aria-label={fullScope ? "גיבוי ופעולות נוספות" : "חשבון ופעולות נוספות"}
                   aria-haspopup="menu"
                   aria-expanded={backupMenuOpen}
                   /*  בנייד הכפתורים האלה היו 32px — קטן מהמינימום שנדרש
                       ללחיצה באצבע.  */
-                  className="grid h-11 min-h-11 w-11 place-items-center rounded-xl bg-white text-slate-600 shadow-sm ring-1 ring-slate-200 transition hover:bg-slate-50 sm:flex sm:h-auto sm:w-auto sm:pointer-fine:min-h-0 sm:items-center sm:gap-1.5 sm:bg-gold-500 sm:px-3 sm:py-2 sm:text-xs sm:font-semibold sm:text-slate-950 sm:ring-0 sm:hover:bg-gold-600"
+                  className="btn-icon sm:inline-flex sm:h-auto sm:min-h-12 sm:w-auto sm:items-center sm:gap-1.5 sm:bg-gradient-to-b sm:from-linen-100 sm:to-[#efe8da] sm:px-3 sm:py-2.5 sm:text-xs sm:font-bold sm:text-stone-800 sm:shadow-sm sm:hover:border-gold-400 sm:hover:bg-[#eae1d0] sm:hover:bg-none"
                 >
                   {excelBusy ? (
                     <Loader2 size={16} className="animate-spin" />
@@ -11447,7 +12241,7 @@ function WeddingApp({
                       <Download size={16} className="hidden sm:block" />
                     </>
                   )}
-                  <span className="hidden sm:inline">גיבוי</span>
+                  <span className="hidden sm:inline">{fullScope ? "גיבוי ופעולות" : "חשבון"}</span>
                   <ChevronDown size={13} className="hidden sm:block" />
                 </button>
                 {backupMenuOpen && (
@@ -11499,8 +12293,6 @@ function WeddingApp({
                         </button>
                       </>
                     )}
-                    {/*  בנייד אלה הפריטים היחידים שמובילים לשחזור וליציאה,
-                        כי הכפתורים הנפרדים מוסתרים מתחת ל-sm.  */}
                     {fullScope && canEdit && (
                       <button
                         role="menuitem"
@@ -11508,46 +12300,37 @@ function WeddingApp({
                           setBackupMenuOpen(false);
                           backupInputRef.current?.click();
                         }}
-                        className="flex w-full items-center gap-2.5 rounded-xl p-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 sm:hidden"
+                        className="flex w-full items-start gap-2.5 rounded-xl p-2.5 transition hover:bg-slate-50"
                       >
-                        <Upload size={16} className="shrink-0 text-slate-400" />
-                        שחזור מקובץ גיבוי או אקסל
+                        <Upload size={16} className="mt-0.5 shrink-0 text-slate-500" />
+                        <span className="min-w-0">
+                          <span className="block text-xs font-semibold text-slate-700">
+                            שחזור מקובץ גיבוי או אקסל
+                          </span>
+                          <span className="block text-[11px] text-slate-400">
+                            מחליף את כל הנתונים — תתבקש אישור לפני כן
+                          </span>
+                        </span>
                       </button>
                     )}
                     {isCloudConfigured && session && (
-                      <button
-                        role="menuitem"
-                        onClick={() => {
-                          setBackupMenuOpen(false);
-                          signOutAndWipe();
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl p-2.5 text-xs font-semibold text-slate-700 transition hover:bg-slate-50 sm:hidden"
-                      >
-                        <LogOut size={16} className="shrink-0 text-slate-400" />
-                        יציאה מהחשבון
-                      </button>
+                      <div className={fullScope ? "mt-1 border-t border-slate-100 pt-1" : ""}>
+                        <button
+                          role="menuitem"
+                          onClick={() => {
+                            setBackupMenuOpen(false);
+                            signOutAndWipe();
+                          }}
+                          className="flex w-full items-center gap-2.5 rounded-xl p-2.5 text-xs font-semibold text-slate-700 transition hover:bg-rose-50 hover:text-rose-700"
+                        >
+                          <LogOut size={16} className="shrink-0 text-slate-400" />
+                          יציאה מהחשבון
+                        </button>
+                      </div>
                     )}
                   </div>
                 )}
               </div>
-            )}
-            {fullScope && canEdit && (
-              <button
-                onClick={() => backupInputRef.current?.click()}
-                title="שחזור נתונים מקובץ גיבוי (JSON) או מקובץ אקסל שיצא מהמערכת"
-                className="btn-secondary hidden px-3 text-xs sm:inline-flex"
-              >
-                <Upload size={16} /> <span className="hidden sm:inline">שחזור</span>
-              </button>
-            )}
-            {isCloudConfigured && session && (
-              <button
-                onClick={signOutAndWipe}
-                title="התנתקות (מנקה את הנתונים השמורים בדפדפן)"
-                className="btn-secondary hidden px-3 text-xs sm:inline-flex"
-              >
-                <LogOut size={16} /> <span className="hidden sm:inline">יציאה</span>
-              </button>
             )}
           </div>
         </header>
@@ -11610,7 +12393,7 @@ function WeddingApp({
         )}
 
         <div key={active} className="animate-fade-in-up p-3 sm:p-5 lg:p-8">
-          {!tourStatus && (
+          {!tourStatus && !tourInviteSeen && (
             <div data-tour="invitation" className="mb-4 flex flex-col gap-3 rounded-2xl border border-gold-200 bg-gold-50/80 p-4 shadow-sm sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 items-start gap-3">
                 <span className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-white text-gold-600 shadow-sm ring-1 ring-gold-100">
@@ -11661,6 +12444,8 @@ function WeddingApp({
               onBackgroundChange={
                 cloudEnabled && isOwner ? handleCountdownBackgroundChange : null
               }
+              onNavigate={goTo}
+              navKeys={navKeys}
             />
           )}
           {active === "checklist" && (
@@ -11675,6 +12460,8 @@ function WeddingApp({
                 setTables={setTables}
                 categories={categories}
                 setCategories={setCategories}
+                guestFields={guestFields}
+                setGuestFields={(next) => setStoredGuestFields(normalizeGuestFields(typeof next === "function" ? next(guestFields) : next))}
                 dataLoading={cloudEnabled && ["connecting", "loading"].includes(cloudStatus)}
                 dataUnavailable={cloudEnabled && cloudStatus === "error"}
               />
@@ -12090,6 +12877,7 @@ function WeddingSettingsModal({
   const [busy, setBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
+  const [dangerOpen, setDangerOpen] = useState(false);
   const [budgetSaveStatus, setBudgetSaveStatus] = useState("");
   const [basicsSaveStatus, setBasicsSaveStatus] = useState("");
 
@@ -12433,7 +13221,21 @@ function WeddingSettingsModal({
         <PasskeyPanel currentUserId={currentUserId} />
 
         {onDeleteWedding && (
-          <section className="mt-5 space-y-3 rounded-2xl border border-rose-200 bg-rose-50/70 p-4">
+          <div className="mt-5 pb-4">
+            <button
+              type="button"
+              onClick={() => setDangerOpen((value) => !value)}
+              aria-expanded={dangerOpen}
+              aria-controls="wedding-danger-zone"
+              className="flex min-h-11 w-full items-center justify-between gap-2 rounded-xl px-3 text-xs font-semibold text-slate-500 transition hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300"
+            >
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle size={14} aria-hidden="true" /> אזור מסוכן – מחיקת החתונה
+              </span>
+              <ChevronDown size={16} className={`transition-transform ${dangerOpen ? "rotate-180" : ""}`} aria-hidden="true" />
+            </button>
+            {dangerOpen && (
+          <section id="wedding-danger-zone" className="mt-2 space-y-3 rounded-2xl border border-rose-200 bg-rose-50/70 p-4">
             <div>
               <h4 className="text-sm font-bold text-rose-800">מחיקת החתונה</h4>
               <p className="mt-1 text-xs leading-5 text-rose-700">
@@ -12454,12 +13256,14 @@ function WeddingSettingsModal({
               type="button"
               onClick={removeWedding}
               disabled={deleteBusy || deleteConfirmation.trim() !== weddingName.trim()}
-              className="flex min-h-10 items-center justify-center gap-2 rounded-xl bg-rose-600 px-4 py-2 text-sm font-semibold text-white transition hover:bg-rose-700 disabled:cursor-not-allowed disabled:opacity-50"
+              className="btn-danger w-full disabled:cursor-not-allowed disabled:opacity-50 sm:w-auto"
             >
               {deleteBusy ? <Loader2 size={16} className="animate-spin" /> : <Trash2 size={16} />}
               מחיקה לצמיתות
             </button>
           </section>
+            )}
+          </div>
         )}
 
         {!canEditBasics && (

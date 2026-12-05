@@ -10,7 +10,7 @@ const cardLabels = (page) =>
     cards.map((card) => card.querySelector("p")?.textContent?.trim())
   );
 
-test("guest summary cards can be swapped, are capped at five, and persist after reload", async ({ page }) => {
+test("guest summary cards can be swapped and persist after reload", async ({ page }) => {
   test.setTimeout(90_000);
   await signUp(page, uniqueIdentity("guest-summary-cards"), { readyTimeout: 60_000 });
   await navigateTo(page, "guests");
@@ -24,10 +24,9 @@ test("guest summary cards can be swapped, are capped at five, and persist after 
   await editor.getByRole("button", { name: "כנראה יבואו" }).click();
   await editor.getByRole("button", { name: "שותים אלכוהול" }).click();
   await expect(editor.getByRole("button", { name: "שותים אלכוהול" })).toHaveAttribute("aria-pressed", "true");
-  // Five selected: the rest are locked until one is removed.
-  await expect(editor.getByRole("button", { name: "מנות גלאט" })).toBeDisabled();
-  await editor.getByRole("button", { name: "סה״כ מתנות" }).click();
+  // Up to eight cards: five selected still leaves room.
   await expect(editor.getByRole("button", { name: "מנות גלאט" })).toBeEnabled();
+  await editor.getByRole("button", { name: "סה״כ מתנות" }).click();
   await editor.getByRole("button", { name: "סיום" }).click();
   await expect(editor).toHaveCount(0);
 

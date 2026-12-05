@@ -2,7 +2,7 @@ import { test, expect } from "@playwright/test";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import ExcelJS from "exceljs";
-import { assertEmulatorEnvironment, expectAppHealthy, uniqueIdentity, signUp, signIn, navigateTo, openNavigationMenu, expectGuestPresent, openAddGuestForm } from "./helpers/emulator.js";
+import { assertEmulatorEnvironment, expectAppHealthy, uniqueIdentity, signUp, signIn, navigateTo, openNavigationMenu, expectGuestPresent, openAddGuestForm, openTaskDetails } from "./helpers/emulator.js";
 
 assertEmulatorEnvironment();
 
@@ -92,15 +92,14 @@ test.describe("emulator isolation and account lifecycle", () => {
     await tour.getByRole("button", { name: "סגירת ההדרכה", exact: true }).click();
     await expect(invitation).toHaveCount(0);
 
+    // The invitation is offered once per user; other screens keep only the help indicator.
     await navigateTo(page, "guests");
-    await expect(invitation).toBeVisible();
+    await expect(invitation).toHaveCount(0);
     await expect(indicator).toBeVisible();
     await help.click();
     await tour.getByRole("button", { name: "דילוג על ההדרכה", exact: true }).click();
-    await expect(invitation).toBeVisible();
-    await invitation.getByRole("button", { name: "לא עכשיו", exact: true }).click();
     await expect(invitation).toHaveCount(0);
-    await expect(indicator).toHaveCount(0);
+    await expect(indicator).toBeVisible();
     await page.reload();
     await expectAppHealthy(page);
     await navigateTo(page, "guests");
@@ -111,7 +110,8 @@ test.describe("emulator isolation and account lifecycle", () => {
     await expect(invitation).toHaveCount(0);
 
     await navigateTo(page, "checklist");
-    await expect(invitation).toBeVisible();
+    await expect(invitation).toHaveCount(0);
+    await expect(indicator).toBeVisible();
     await page.emulateMedia({ reducedMotion: "reduce" });
     expect(await help.evaluate((button) => getComputedStyle(button).animationName)).toBe("none");
     await help.focus();
@@ -138,7 +138,7 @@ test.describe("emulator isolation and account lifecycle", () => {
       await expect(page.getByLabel("מייל", { exact: true })).toBeVisible();
     }
     await page.goto("/");
-    const authHelp = page.getByRole("button", { name: "הדרכה: איך פותחים חשבון", exact: true });
+    const authHelp = page.getByRole("button", { name: "איך פותחים חשבון?", exact: true });
     await authHelp.click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -165,7 +165,8 @@ test.describe("emulator isolation and account lifecycle", () => {
     await expect(page.locator('[aria-label="מצב סנכרון: מסונכרן"]')).toBeVisible({ timeout: 30_000 });
     await expect(invitation).toHaveCount(0);
     await navigateTo(page, "guests");
-    await expect(invitation).toBeVisible();
+    await expect(invitation).toHaveCount(0);
+    await expect(page.locator('[data-tour="help"] span[aria-hidden="true"]')).toBeVisible();
     await expectAppHealthy(page);
   });
 
@@ -591,6 +592,7 @@ test.describe("emulator isolation and account lifecycle", () => {
     await hideCompleted.click();
     await expect(task).toBeVisible();
 
+    await openTaskDetails(page, taskTitle);
     await page.getByRole("button", { name: `שינוי שם המשימה "${taskTitle}"` }).click();
     const renamedTitle = `${taskTitle} renamed`;
     const titleField = page.getByRole("textbox", { name: "שם המשימה", exact: true });
@@ -680,7 +682,7 @@ test.describe("emulator isolation and account lifecycle", () => {
     await expect(page.getByRole("spinbutton", { name: "יחידות במגש של אקסל" })).toHaveValue("24");
     await expect(page.getByRole("spinbutton", { name: "ליטר למגש של אקסל" })).toHaveCount(0);
     // Counting it toward the liters target is the user's call, on any pack kind.
-    await page.getByRole("button", { name: "אקסל לא מחושב באלכוהול" }).click();
+    await page.getByRole("button", { name: "אקסל מחוץ ליעד" }).click();
     await expect(page.getByRole("spinbutton", { name: "ליטר למגש של אקסל" })).toBeVisible();
     await page.getByRole("button", { name: "מחיקת אקסל מהרשימה" }).click();
     await expect(page.getByRole("textbox", { name: "שם המשקה אקסל" })).toHaveCount(0);

@@ -78,6 +78,8 @@ import {
   Droplets,
   ShoppingCart,
   ListChecks,
+  AlarmClock,
+  ArrowDownLeft,
   Fingerprint,
   RotateCcw,
   ShieldCheck,
@@ -156,6 +158,7 @@ import {
 } from "./lib/firebaseStore";
 import AdminDashboard from "./components/AdminDashboard.jsx";
 import ChecklistOptionsManager from "./components/ChecklistOptionsManager.jsx";
+import ChecklistTemplateDialog from "./components/ChecklistTemplateDialog.jsx";
 import ModalHeader, { ModalFooter, MODAL_PANEL } from "./components/ModalHeader.jsx";
 import { IplanSyncModal, ActivityBell } from "./components/IplanSyncModal.jsx";
 import { buildIplanManagedRsvpMap, mergeIplanRows, reconcileIplan, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
@@ -6453,7 +6456,7 @@ function DueDateField({ value, onChange, label, clearLabel, disabled = false, in
   );
 }
 
-function ChecklistRow({ item, canEdit, categories, assignees, open = false, onToggleOpen, onToggle, onRename, onAssign, onPatch, onDelete }) {
+function ChecklistRow({ item, canEdit, categories, assignees, showCategory = false, open = false, onToggleOpen, onToggle, onRename, onAssign, onPatch, onDelete }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(item.title);
   const detailsId = `task-details-${item.id}`;
@@ -6474,7 +6477,8 @@ function ChecklistRow({ item, canEdit, categories, assignees, open = false, onTo
 
   return (
     <li
-      className={`grid min-w-0 grid-cols-2 items-center gap-2 rounded-2xl border px-3 py-2 transition lg:grid-cols-[minmax(0,1.6fr)_minmax(0,.8fr)_minmax(0,.7fr)_minmax(12.5rem,.9fr)_minmax(0,1.2fr)_auto] ${
+      id={`checklist-task-${item.id}`}
+      className={`grid min-w-0 scroll-mt-24 grid-cols-2 items-center gap-2 rounded-2xl border px-3 py-2 transition lg:grid-cols-[minmax(0,1.6fr)_minmax(0,.8fr)_minmax(0,.7fr)_minmax(12.5rem,.9fr)_minmax(0,1.2fr)_auto] ${
         item.done
           ? "border-sage-200/70 bg-sage-50/50"
           : dueStatus === "overdue"
@@ -6543,6 +6547,11 @@ function ChecklistRow({ item, canEdit, categories, assignees, open = false, onTo
 
       {!open && (
         <div className="col-span-2 -mt-1.5 flex min-w-0 flex-wrap items-center gap-1.5 ps-8 lg:hidden">
+          {showCategory && (
+            <span data-testid="task-category-badge" className="inline-flex max-w-full items-center rounded-full bg-gold-50 px-2 py-1 text-xs font-semibold text-gold-700 ring-1 ring-inset ring-gold-200">
+              <span className="truncate">{item.category || "כללי"}</span>
+            </span>
+          )}
           <AssigneeBadge value={item.assignee} options={assignees} />
           {dueShort && (
             <span className={`inline-flex items-center gap-1 rounded-full px-2 py-1 text-xs font-semibold ring-1 ring-inset ${
@@ -6636,9 +6645,13 @@ function Checklist({ items, setItems, options, setOptions }) {
   const [assigneeFilter, setAssigneeFilter] = useState("all");
   const [categoryFilter, setCategoryFilter] = useState("all");
   const [hideDone, setHideDone] = useState(true);
+  const [sortBy, setSortBy] = useState("category");
   const [form, setForm] = useState({ title: "", category: options.categories[0], assignee: options.assignees[0].key, notes: "", dueDate: "" });
   const [isAddTaskOpen, setIsAddTaskOpen] = useState(false);
   const [managerOpen, setManagerOpen] = useState(false);
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [showAllUrgent, setShowAllUrgent] = useState(false);
+  const [jumpTarget, setJumpTarget] = useState(null);
   //  Held here, not in the row: a category change moves the row to another group and remounts it.
   const [openTaskIds, setOpenTaskIds] = useState(() => new Set());
   const toggleTaskOpen = useCallback((id) => {
@@ -6696,6 +6709,16 @@ function Checklist({ items, setItems, options, setOptions }) {
   }, [items, query, assigneeFilter, categoryFilter, hideDone]);
 
   const grouped = useMemo(() => {
+    if (sortBy === "dueDate") {
+      const dated = visible
+        .filter((i) => isValidIsoDate(i.dueDate || ""))
+        .sort((a, b) => a.dueDate.localeCompare(b.dueDate) || (Number(a.position) || 0) - (Number(b.position) || 0));
+      const undated = visible.filter((i) => !isValidIsoDate(i.dueDate || ""));
+      return [
+        { key: "dated", title: "לפי תאריך יעד", rows: dated },
+        { key: "undated", title: "ללא תאריך יעד", rows: undated },
+      ].filter((group) => group.rows.length);
+    }
     const map = new Map();
     for (const i of visible) {
       const key = i.category || "כללי";
@@ -6703,10 +6726,49 @@ function Checklist({ items, setItems, options, setOptions }) {
       map.get(key).push(i);
     }
     return orderCategories([...map.keys()]).map((category) => ({
+      key: category,
+      title: category,
       category,
       rows: map.get(category),
     }));
-  }, [visible]);
+  }, [visible, sortBy]);
+
+  const missingTemplate = useMemo(() => {
+    const existing = new Set(items.map((i) => i.title.trim()));
+    return CHECKLIST_TEMPLATE.filter((t) => !existing.has(t.title));
+  }, [items]);
+
+  //  Independent of filters and sort, so an urgent task is never hidden by them.
+  const urgent = useMemo(() => {
+    const today = Date.parse(localIsoDate());
+    return items
+      .map((item) => ({ item, status: taskDueStatus(item.dueDate, item.done) }))
+      .filter(({ status }) => status === "overdue" || status === "today")
+      .map((entry) => ({ ...entry, daysLate: Math.round((today - Date.parse(entry.item.dueDate)) / 86_400_000) }))
+      .sort((a, b) => a.item.dueDate.localeCompare(b.item.dueDate) || (Number(a.item.position) || 0) - (Number(b.item.position) || 0));
+  }, [items]);
+  const urgentOverdue = urgent.filter((entry) => entry.status === "overdue").length;
+  const urgentShown = showAllUrgent ? urgent : urgent.slice(0, 5);
+
+  function jumpToTask(id) {
+    if (!visible.some((i) => i.id === id)) {
+      setQuery("");
+      setCategoryFilter("all");
+      setAssigneeFilter("all");
+    }
+    setOpenTaskIds((current) => new Set(current).add(id));
+    setJumpTarget(id);
+  }
+
+  useEffect(() => {
+    if (jumpTarget == null) return;
+    const row = document.getElementById(`checklist-task-${jumpTarget}`);
+    if (!row) return;
+    row.scrollIntoView({ behavior: "smooth", block: "center" });
+    row.querySelector('input[type="checkbox"]')?.focus({ preventScroll: true });
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setJumpTarget(null);
+  }, [jumpTarget, visible]);
 
   const toggle = useCallback(
     (id) => setItems((prev) => prev.map((i) => (i.id === id ? { ...i, done: !i.done } : i))),
@@ -6822,18 +6884,24 @@ function Checklist({ items, setItems, options, setOptions }) {
       confirmLabel: "הוספה",
     });
     if (!ok) return;
+    appendTemplateTasks(missing);
+  }
+
+  function appendTemplateTasks(tasks) {
+    if (!tasks.length) return;
     setItems((prev) => {
+      const existing = new Set(prev.map((i) => i.title.trim()));
       let id = nextRowId(prev);
       let position = prev.reduce((m, i) => Math.max(m, Number(i.position) || 0), 0);
       return [
         ...prev,
-        ...missing.map((t) => {
+        ...tasks.filter((t) => !existing.has(t.title)).map((t) => {
           position += 10;
           return { ...t, id: id++, done: false, position, notes: "", category: categories.includes(t.category) ? t.category : categories[0], assignee: assignees.some((option) => option.key === t.assignee) ? t.assignee : assignees[0].key };
         }),
       ];
     });
-    notify(`נוספו ${missing.length} משימות`, { tone: "success" });
+    notify(tasks.length === 1 ? "נוספה משימה אחת" : `נוספו ${tasks.length} משימות`, { tone: "success" });
   }
 
   const pct = stats.total ? Math.round((stats.done / stats.total) * 100) : 0;
@@ -6855,15 +6923,6 @@ function Checklist({ items, setItems, options, setOptions }) {
           action={canEdit && (
             <div className="grid grid-cols-1 gap-2 sm:flex sm:flex-wrap">
               <button type="button" onClick={() => setManagerOpen(true)} className="btn-secondary"><Settings2 size={17} className="shrink-0" /> ניהול קטגוריות ושיוך</button>
-            {items.length > 0 && (
-              <button
-                onClick={loadTemplate}
-                className="btn-secondary"
-              >
-                <Sparkles size={17} className="shrink-0 text-gold-600" />
-                הוספת הרשימה המומלצת
-              </button>
-            )}
             </div>
           )}
         />
@@ -6916,9 +6975,81 @@ function Checklist({ items, setItems, options, setOptions }) {
                 );
               })}
             </div>
+            {canEdit && missingTemplate.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setTemplateOpen(true)}
+                data-testid="checklist-template-restore"
+                className="mt-4 flex min-h-11 w-full items-center gap-2 rounded-xl border border-dashed border-gold-300 bg-gold-50/60 px-3 py-2 text-start transition hover:border-gold-400 hover:bg-gold-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+              >
+                <Sparkles size={16} aria-hidden="true" className="shrink-0 text-gold-600" />
+                <span className="min-w-0 flex-1 text-xs text-slate-600 sm:text-sm">
+                  {missingTemplate.length === 1
+                    ? <>משימה <b className="text-slate-800">אחת</b> מהרשימה המומלצת לא מופיעה אצלכם</>
+                    : <><b className="tabular-nums text-slate-800">{missingTemplate.length}</b> משימות מהרשימה המומלצת לא מופיעות אצלכם</>}
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-1 text-sm font-bold text-gold-700">הצגה <ChevronLeft size={16} aria-hidden="true" /></span>
+              </button>
+            )}
           </>
         )}
       </Card>
+
+      {urgent.length > 0 && (
+        <section aria-labelledby="checklist-urgent-title" data-testid="checklist-urgent" className="rounded-2xl border border-rose-200 bg-gradient-to-b from-rose-50 to-white/80 p-4 shadow-sm sm:p-5">
+          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <h3 id="checklist-urgent-title" className="flex items-center gap-2 text-base font-bold text-rose-800">
+              <span className="grid h-8 w-8 place-items-center rounded-lg bg-rose-100 text-rose-600"><AlarmClock size={16} aria-hidden="true" /></span>
+              דורש טיפול
+            </h3>
+            <div className="flex flex-wrap gap-1.5">
+              {urgentOverdue > 0 && <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold ring-1 ${TASK_DUE_BADGE.overdue.className}`}>{urgentOverdue} באיחור</span>}
+              {urgent.length - urgentOverdue > 0 && <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold ring-1 ${TASK_DUE_BADGE.today.className}`}>{urgent.length - urgentOverdue} להיום</span>}
+            </div>
+          </div>
+          <ul className="space-y-1.5">
+            {urgentShown.map(({ item, status, daysLate }) => (
+              <li key={item.id} data-testid="checklist-urgent-task" className={`flex min-w-0 items-center gap-2 rounded-xl border bg-white px-2.5 py-1.5 ${status === "overdue" ? "border-rose-200" : "border-amber-200"}`}>
+                <label className="flex min-h-11 min-w-0 flex-1 cursor-pointer items-center gap-2.5">
+                  <input
+                    type="checkbox"
+                    checked={false}
+                    disabled={!canEdit}
+                    onChange={() => toggle(item.id)}
+                    aria-label={`סימון כבוצע — ${item.title}`}
+                    className="h-5 w-5 shrink-0 cursor-pointer accent-sage-500 disabled:cursor-default"
+                  />
+                  <span className="min-w-0">
+                    <span className="block break-words text-sm font-medium text-slate-800">{item.title}</span>
+                    <span className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500">
+                      <span className={`inline-flex items-center rounded-full px-2 py-0.5 text-[11px] font-bold ring-1 ${TASK_DUE_BADGE[status].className}`}>
+                        {status === "today" ? "היום" : daysLate === 1 ? "באיחור יום" : `באיחור ${daysLate} ימים`}
+                      </span>
+                      <span className="inline-flex items-center gap-1 tabular-nums"><CalendarDays size={11} aria-hidden="true" />{new Date(`${item.dueDate}T00:00:00`).toLocaleDateString("he-IL", { day: "numeric", month: "numeric" })}</span>
+                      <span className="break-words">· {item.category || "כללי"}</span>
+                    </span>
+                  </span>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => jumpToTask(item.id)}
+                  aria-label={`מעבר למשימה "${item.title}"`}
+                  title="מעבר למשימה ברשימה"
+                  className="grid h-11 w-11 shrink-0 place-items-center rounded-xl text-slate-500 transition hover:bg-linen-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+                >
+                  <ArrowDownLeft size={17} aria-hidden="true" />
+                </button>
+              </li>
+            ))}
+          </ul>
+          {urgent.length > 5 && (
+            <button type="button" aria-expanded={showAllUrgent} onClick={() => setShowAllUrgent((v) => !v)} className="mt-2 inline-flex min-h-11 w-full items-center justify-center gap-1 rounded-xl text-sm font-bold text-rose-700 transition hover:bg-rose-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300">
+              {showAllUrgent ? "הצגת פחות" : `הצגת עוד ${urgent.length - 5}`}
+              <ChevronDown size={16} aria-hidden="true" className={`transition-transform ${showAllUrgent ? "rotate-180" : ""}`} />
+            </button>
+          )}
+        </section>
+      )}
 
       {(items.length > 0 || canEdit) && (
         <Card tourId="checklist-workspace">
@@ -7026,6 +7157,16 @@ function Checklist({ items, setItems, options, setOptions }) {
               <ChevronDown size={17} className={`pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 ${assigneeFilter !== "all" ? "text-gold-700" : "text-slate-500"}`} />
               </span>
             </label>
+            <label className="col-span-2 min-w-0 space-y-1 sm:col-span-1">
+              <span className="text-xs font-semibold text-slate-600">מיון</span>
+              <span className="relative block lg:w-40">
+              <select aria-label="מיון המשימות" value={sortBy} onChange={(event) => setSortBy(event.target.value)} className={filterSelect(false)}>
+                <option value="category">לפי קטגוריה</option>
+                <option value="dueDate">לפי תאריך יעד</option>
+              </select>
+              <ArrowUpDown size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-500" />
+              </span>
+            </label>
             <button onClick={() => setHideDone((v) => !v)} aria-pressed={hideDone} className={chip(hideDone)}>
               <CheckCheck size={13} className="ml-1 inline" />
               הסתרת שהושלמו
@@ -7042,19 +7183,19 @@ function Checklist({ items, setItems, options, setOptions }) {
             </p>
           ) : (
             <div data-tour="checklist-items" className="space-y-5">
-              {grouped.map(({ category, rows }) => {
-                const total = items.filter((i) => (i.category || "כללי") === category);
+              {grouped.map(({ key, title, category, rows }) => {
+                const total = category ? items.filter((i) => (i.category || "כללי") === category) : rows;
                 const done = total.filter((i) => i.done).length;
                 return (
-                  <div key={category}>
+                  <div key={key}>
                     <div className="mb-2 flex items-baseline justify-between gap-2">
-                      <h3 className="text-sm font-bold text-slate-700">{category}</h3>
+                      <h3 className="text-sm font-bold text-slate-700">{title}</h3>
                       {/*  המונה סופר תמיד את כל הקטגוריה ולא רק את מה שהסינון
                           הותיר על המסך. בלי ההבהרה בסוגריים נוצר רושם שחלק
                           מהמשימות נעלמו — ולכן היא מופיעה רק כשבאמת מסתירים.  */}
                       <span
                         className="text-xs tabular-nums text-slate-400"
-                        title="הושלמו מתוך כלל המשימות בקטגוריה"
+                        title={category ? "הושלמו מתוך כלל המשימות בקטגוריה" : "הושלמו מתוך המשימות המוצגות בקבוצה"}
                       >
                         {done}/{total.length}
                         {rows.length !== total.length && ` · מוצגות ${rows.length}`}
@@ -7068,6 +7209,7 @@ function Checklist({ items, setItems, options, setOptions }) {
                           canEdit={canEdit}
                           categories={categories}
                           assignees={assignees}
+                          showCategory={!category}
                           open={openTaskIds.has(item.id)}
                           onToggleOpen={toggleTaskOpen}
                           onToggle={toggle}
@@ -7087,6 +7229,9 @@ function Checklist({ items, setItems, options, setOptions }) {
       )}
       {canEdit && managerOpen && (
         <ChecklistOptionsManager categories={categories} assignees={assignees} onAdd={addOption} onRename={renameOption} onDelete={deleteOption} onClose={() => setManagerOpen(false)} />
+      )}
+      {canEdit && templateOpen && missingTemplate.length > 0 && (
+        <ChecklistTemplateDialog tasks={missingTemplate} onRestore={(tasks) => { appendTemplateTasks(tasks); setTemplateOpen(false); }} onClose={() => setTemplateOpen(false)} />
       )}
     </div>
   );

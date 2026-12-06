@@ -111,6 +111,150 @@ test("a task deadline can be removed with the clear button or a silent picker re
   expect(await noHorizontalOverflow(page)).toBe(true);
 });
 
+test("checklist sorts by category by default and can switch to due date", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUp(page, uniqueIdentity("task-sort"), { readyTimeout: 60_000 });
+  const task = (id, title, category, dueDate, position) => ({ id, title, category, assignee: "both", notes: "", done: false, position, dueDate });
+  await seed(page, {
+    checklist: [
+      task(91, "מיון א", "חתן", isoDaysFromToday(20), 10),
+      task(92, "מיון ב", "כלה", isoDaysFromToday(5), 20),
+      task(93, "מיון ג", "חתן", "", 30),
+      task(94, "מיון ד", "כלה", isoDaysFromToday(-2), 40),
+    ],
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator('[aria-label="מצב סנכרון: מסונכרן"]')).toBeVisible({ timeout: 30_000 });
+  await navigateTo(page, "checklist");
+
+  const list = page.locator('[data-tour="checklist-items"]');
+  const sort = page.getByLabel("מיון המשימות");
+  const titles = () => list.locator("li").evaluateAll((rows) => rows.map((row) => row.textContent.match(/מיון [אבגד]/)?.[0]));
+  await expect(sort).toHaveValue("category");
+  await expect(list.locator("h3")).toHaveCount(2);
+  const groomFirst = (await list.locator("h3").first().textContent()) === "חתן";
+  const byCategory = groomFirst ? ["מיון א", "מיון ג", "מיון ב", "מיון ד"] : ["מיון ב", "מיון ד", "מיון א", "מיון ג"];
+  expect(await titles()).toEqual(byCategory);
+  await expect(list.getByTestId("task-category-badge")).toHaveCount(0);
+
+  await sort.selectOption("dueDate");
+  await expect(list.locator("h3")).toHaveText(["לפי תאריך יעד", "ללא תאריך יעד"]);
+  expect(await titles()).toEqual(["מיון ד", "מיון ב", "מיון א", "מיון ג"]);
+  if (test.info().project.name.includes("mobile")) {
+    await expect(list.locator("li").filter({ hasText: "מיון ד" }).getByTestId("task-category-badge")).toHaveText("כלה");
+  }
+  expect(await noHorizontalOverflow(page)).toBe(true);
+
+  await sort.selectOption("category");
+  expect(await titles()).toEqual(byCategory);
+});
+
+test("recommended list becomes a small restore strip that brings back only chosen missing tasks", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUp(page, uniqueIdentity("task-template"), { readyTimeout: 60_000 });
+  const missing = await page.evaluate(async () => {
+    const { CHECKLIST_TEMPLATE } = await import("/src/data/seedData.js");
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    const checklist = CHECKLIST_TEMPLATE.slice(2).map((t, index) => ({ ...t, id: index + 1, done: false, notes: "", position: (index + 1) * 10 }));
+    await store.cloudSeed(wedding.id, { checklist });
+    return CHECKLIST_TEMPLATE.slice(0, 2).map((t) => t.title);
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator('[aria-label="מצב סנכרון: מסונכרן"]')).toBeVisible({ timeout: 30_000 });
+  await navigateTo(page, "checklist");
+
+  await expect(page.getByRole("button", { name: "הוספת הרשימה המומלצת" })).toHaveCount(0);
+  const strip = page.getByTestId("checklist-template-restore");
+  await expect(strip).toContainText("2 משימות מהרשימה המומלצת לא מופיעות אצלכם");
+  expect(await noHorizontalOverflow(page)).toBe(true);
+
+  await strip.click();
+  const dialog = page.getByRole("dialog", { name: "החזרת משימות מהרשימה המומלצת" });
+  await expect(dialog.getByRole("checkbox")).toHaveCount(2);
+  await expect(dialog.getByRole("checkbox", { name: missing[0] })).toBeChecked();
+  await dialog.getByRole("checkbox", { name: missing[1] }).uncheck();
+  await dialog.getByRole("button", { name: "החזרת משימה אחת" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(page.getByRole("checkbox", { name: `סימון "${missing[0]}" כבוצע` })).toBeVisible();
+  await expect(strip).toContainText("משימה אחת מהרשימה המומלצת לא מופיעה אצלכם");
+
+  await strip.click();
+  await page.getByRole("dialog", { name: "החזרת משימות מהרשימה המומלצת" }).getByRole("button", { name: "ביטול" }).click();
+  await expect(page.getByRole("checkbox", { name: `סימון "${missing[1]}" כבוצע` })).toHaveCount(0);
+  await strip.click();
+  await page.getByRole("dialog", { name: "החזרת משימות מהרשימה המומלצת" }).getByRole("button", { name: "החזרת משימה אחת" }).click();
+  await expect(strip).toHaveCount(0);
+  await expect.poll(async () => (await cloud(page, "checklist")).checklist.filter((t) => missing.includes(t.title)).length, { timeout: 30_000 }).toBe(2);
+});
+
+test("urgent card lists overdue and today's tasks regardless of filters, five at a time", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUp(page, uniqueIdentity("task-urgent"), { readyTimeout: 60_000 });
+  const task = (id, title, category, dueDate, extra = {}) => ({ id, title, category, assignee: "both", notes: "", done: false, position: id * 10, dueDate, ...extra });
+  await seed(page, {
+    checklist: [
+      task(1, "דחוף היום א", "חתן", isoDaysFromToday(0)),
+      task(2, "דחוף באיחור 1", "כלה", isoDaysFromToday(-1)),
+      task(3, "דחוף באיחור 9", "חתן", isoDaysFromToday(-9)),
+      task(4, "דחוף היום ב", "כלה", isoDaysFromToday(0)),
+      task(5, "דחוף באיחור 4", "כלה", isoDaysFromToday(-4)),
+      task(6, "דחוף באיחור 2", "חתן", isoDaysFromToday(-2)),
+      task(7, "דחוף היום ג", "חתן", isoDaysFromToday(0)),
+      task(8, "בקרוב בלבד", "חתן", isoDaysFromToday(3)),
+      task(9, "בוצע באיחור", "חתן", isoDaysFromToday(-5), { done: true }),
+      task(10, "בלי תאריך", "כלה", ""),
+    ],
+  });
+  await page.reload({ waitUntil: "domcontentloaded" });
+  await expect(page.locator('[aria-label="מצב סנכרון: מסונכרן"]')).toBeVisible({ timeout: 30_000 });
+  await navigateTo(page, "checklist");
+
+  const card = page.getByTestId("checklist-urgent");
+  await expect(card.getByRole("heading", { name: "דורש טיפול" })).toBeVisible();
+  await expect(card).toContainText("4 באיחור");
+  await expect(card).toContainText("3 להיום");
+  await expect(card.getByTestId("checklist-urgent-task")).toHaveCount(5);
+  await expect(card.getByTestId("checklist-urgent-task").first()).toContainText("דחוף באיחור 9");
+  await expect(card.getByTestId("checklist-urgent-task").first()).toContainText("באיחור 9 ימים");
+  await expect(card).not.toContainText("בקרוב בלבד");
+  await expect(card).not.toContainText("בוצע באיחור");
+  await expect(card).not.toContainText("בלי תאריך");
+  expect(await noHorizontalOverflow(page)).toBe(true);
+
+  await card.getByRole("button", { name: "הצגת עוד 2" }).click();
+  await expect(card.getByTestId("checklist-urgent-task")).toHaveCount(7);
+  const order = await card.getByTestId("checklist-urgent-task").allTextContents();
+  expect(order.map((text) => text.includes("היום") && !text.includes("באיחור"))).toEqual([false, false, false, false, true, true, true]);
+  await expect(card.getByTestId("checklist-urgent-task").nth(1)).toContainText("באיחור 4 ימים");
+  await expect(card.getByTestId("checklist-urgent-task").nth(3)).toContainText("באיחור יום");
+  await card.getByRole("button", { name: "הצגת פחות" }).click();
+  await expect(card.getByTestId("checklist-urgent-task")).toHaveCount(5);
+
+  // Filters hide the task from the list but never from the urgent card; jumping clears them.
+  await page.getByRole("combobox", { name: "סינון לפי קטגוריה" }).selectOption("כלה");
+  await expect(page.getByRole("checkbox", { name: 'סימון "דחוף באיחור 9" כבוצע' })).toHaveCount(0);
+  await expect(card.getByTestId("checklist-urgent-task")).toHaveCount(5);
+  await card.getByRole("button", { name: 'מעבר למשימה "דחוף באיחור 9"' }).click();
+  await expect(page.getByRole("combobox", { name: "סינון לפי קטגוריה" })).toHaveValue("all");
+  const target = page.getByRole("checkbox", { name: 'סימון "דחוף באיחור 9" כבוצע' });
+  await expect(target).toBeFocused();
+  await expect(target).toBeInViewport();
+  await expect(page.locator('[data-tour="checklist-items"]').getByRole("combobox", { name: "קטגוריה — דחוף באיחור 9" })).toBeVisible();
+
+  // The row leaves the card as soon as it is done, so click() rather than check().
+  await card.getByRole("checkbox", { name: "סימון כבוצע — דחוף באיחור 9" }).click();
+  await expect(card).not.toContainText("דחוף באיחור 9");
+  await expect(card).toContainText("3 באיחור");
+  await expect.poll(async () => (await cloud(page, "checklist")).checklist.find((t) => t.id === 3)?.done, { timeout: 30_000 }).toBe(true);
+
+  for (const title of ["דחוף היום א", "דחוף באיחור 1", "דחוף היום ב", "דחוף באיחור 4", "דחוף באיחור 2", "דחוף היום ג"]) {
+    await card.getByRole("checkbox", { name: `סימון כבוצע — ${title}` }).click();
+    await expect(card.getByRole("checkbox", { name: `סימון כבוצע — ${title}` })).toHaveCount(0);
+  }
+  await expect(card).toHaveCount(0);
+});
+
 test("dashboard shows confirmed guests out of invited instead of 'probably coming'", async ({ page }) => {
   test.setTimeout(90_000);
   await signUp(page, uniqueIdentity("dash-confirmed"), { readyTimeout: 60_000 });

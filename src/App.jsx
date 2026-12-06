@@ -5015,6 +5015,9 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
   const [isAddDrinkOpen, setIsAddDrinkOpen] = useState(false);
   //  Closed by default so the shopping list is the main focus of the screen.
   const [neededOpen, setNeededOpen] = useState(false);
+  const [drinkQuery, setDrinkQuery] = useState("");
+  //  A row being renamed stays visible even if the new name stops matching the search.
+  const [editingDrinkId, setEditingDrinkId] = useState(null);
   const addDrinkToggleRef = useRef(null);
   const newDrinkNameRef = useRef(null);
   const addDrinkTouched = useRef(false);
@@ -5047,6 +5050,10 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
   });
 
   const totalCost = lines.reduce((s, l) => s + l.cost, 0);
+  const drinkNeedle = drinkQuery.trim().toLowerCase();
+  const shownLines = drinkNeedle
+    ? lines.filter((l) => l.id === editingDrinkId || String(l.label).toLowerCase().includes(drinkNeedle))
+    : lines;
   const { alcoholicLiters: cartLiters, mixerUnits: unitsOutsideLiters } = summarizeDrinkPurchase(lines);
   const targetMet = targetLiters > 0 && cartLiters >= targetLiters;
   const targetProgress = targetLiters > 0 ? Math.min(100, (cartLiters / targetLiters) * 100) : 0;
@@ -5544,8 +5551,35 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
           /*  כל מה שיש לדעת על שורה נמצא בשורה עצמה — אין חץ ואין מגירה.
               בדסקטופ זו שורה אחת; בנייד היא נשברת לשלוש קבוצות הגיוניות:
               שם, מה קונים, וכמה. סימני היחידה בתוך השדות משמשים כתוויות.  */
+          <>
+          <div className="relative mb-3">
+            <Search size={15} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={drinkQuery}
+              onChange={(e) => setDrinkQuery(e.target.value)}
+              placeholder="חיפוש משקה…"
+              aria-label="חיפוש משקה ברשימת הקנייה"
+              className="min-h-11 w-full rounded-xl border border-slate-200 bg-white py-2 pr-9 pl-10 text-base text-slate-700 outline-none transition focus:border-gold-400 focus:ring-2 focus:ring-gold-200 sm:pointer-fine:text-sm [&::-webkit-search-cancel-button]:hidden"
+            />
+            {drinkQuery && (
+              <button
+                type="button"
+                onClick={() => setDrinkQuery("")}
+                aria-label="ניקוי החיפוש"
+                className="absolute left-1 top-1/2 grid h-9 w-9 -translate-y-1/2 place-items-center rounded-lg text-slate-400 transition hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+              >
+                <X size={15} />
+              </button>
+            )}
+          </div>
+          {drinkNeedle && (
+            <p role="status" className="mb-2 text-xs text-slate-500">
+              {shownLines.length === 0 ? "אין משקאות שמתאימים לחיפוש." : `מוצגים ${shownLines.length} מתוך ${lines.length} משקאות. הסכומים כוללים את כל הרשימה.`}
+            </p>
+          )}
           <ul className="space-y-2">
-            {lines.map((l) => {
+            {shownLines.map((l) => {
               const kind = PACK_KIND[l.packKind] || PACK_KIND.unit;
               return (
                 <li
@@ -5557,6 +5591,8 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
                   <input
                     value={l.label}
                     onChange={(e) => patchDrink(l.id, { label: e.target.value })}
+                    onFocus={() => setEditingDrinkId(l.id)}
+                    onBlur={() => setEditingDrinkId(null)}
                     disabled={!canEdit}
                     maxLength={40}
                     aria-label={`שם המשקה ${l.label}`}
@@ -5701,6 +5737,7 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
               );
             })}
           </ul>
+          </>
         )}
 
         {/*  הסיכום יושב בתחתית אותו כרטיס ולא בכרטיס נפרד: הוא התוצאה של

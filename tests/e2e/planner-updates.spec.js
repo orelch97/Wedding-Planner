@@ -385,6 +385,50 @@ test("alcohol 'how much to order' is collapsed by default with the target visibl
   expect(await noHorizontalOverflow(page)).toBe(true);
 });
 
+test("alcohol shopping list search filters rows without changing totals", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUp(page, uniqueIdentity("alcohol-search"), { readyTimeout: 60_000 });
+  await navigateTo(page, "alcohol");
+  const list = page.locator('[data-tour="alcohol-shopping-list"]');
+  for (const label of ["ערק", "וודקה-גריגוס", "וודקה-בלוגה", "אקסל"]) {
+    await list.getByRole("button", { name: label, exact: true }).click();
+    await expect(list.getByRole("textbox", { name: `שם המשקה ${label}`, exact: true })).toBeVisible();
+  }
+  await list.getByRole("spinbutton", { name: "מחיר לבקבוק של ערק" }).fill("100");
+  await list.getByRole("spinbutton", { name: "מחיר לבקבוק של וודקה-גריגוס" }).fill("50");
+  const total = page.locator('[data-tour="alcohol-budget-transfer"]');
+  await expect(total).toContainText("150");
+  const names = list.getByRole("textbox", { name: /^שם המשקה / });
+  await expect(names).toHaveCount(4);
+
+  const search = list.getByRole("searchbox", { name: "חיפוש משקה ברשימת הקנייה" });
+  await search.fill("וודקה");
+  await expect(names).toHaveCount(2);
+  await expect(list.getByRole("textbox", { name: "שם המשקה ערק", exact: true })).toHaveCount(0);
+  await expect(list.getByRole("status")).toContainText("מוצגים 2 מתוך 4 משקאות");
+  await expect(total).toContainText("150");
+  expect(await noHorizontalOverflow(page)).toBe(true);
+
+  await search.fill("בלוגה");
+  await expect(names).toHaveCount(1);
+  await search.fill("לא קיים");
+  await expect(names).toHaveCount(0);
+  await expect(list.getByRole("status")).toContainText("אין משקאות שמתאימים לחיפוש");
+
+  await list.getByRole("button", { name: "ניקוי החיפוש" }).click();
+  await expect(search).toHaveValue("");
+  await expect(names).toHaveCount(4);
+
+  // A row being renamed stays on screen until it loses focus.
+  await search.fill("ערק");
+  await list.getByRole("textbox", { name: "שם המשקה ערק", exact: true }).fill("ליקר");
+  await expect(list.getByRole("textbox", { name: "שם המשקה ליקר", exact: true })).toBeVisible();
+  await search.click();
+  await expect(names).toHaveCount(0);
+  await search.fill("ליקר");
+  await expect(names).toHaveCount(1);
+});
+
 test("seating summary counts seats and a guest moves between tables in one step", async ({ page }) => {
   test.setTimeout(120_000);
   await signUp(page, uniqueIdentity("seating-move"), { readyTimeout: 60_000 });

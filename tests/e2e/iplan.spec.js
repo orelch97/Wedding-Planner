@@ -685,6 +685,51 @@ test("rows deleted in iPlan disappear from the review once a newer full list arr
   await expect(modal.getByText("Deleted from iPlan")).toHaveCount(0);
 });
 
+test("the bell compares iPlan and wedding record counts and names the records that differ", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "chromium-mobile", "The RSVP notification bell is intentionally desktop-only.");
+  test.setTimeout(120_000);
+  await signUpIplanOwner(page, "iplan-count-check");
+  await navigateTo(page, "guests");
+  await page.evaluate(async () => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    await store.cloudSeed(wedding.id, {
+      guests: [
+        { id: 906, name: "Both sides guest", phone: "050-777-9006", seats: 1, rsvp: "pending", attendingCount: null, gift: 0 },
+        { id: 907, name: "Only ours guest", phone: "050-777-9007", seats: 1, rsvp: "pending", attendingCount: null, gift: 0 },
+        { id: 908, name: "Also only ours", phone: "050-777-9008", seats: 1, rsvp: "pending", attendingCount: null, gift: 0 },
+      ],
+    });
+  });
+  await expect(page.getByText("3 רשומות ברשימה")).toBeVisible({ timeout: 30_000 });
+
+  const row = (name, phone) => ({ name, phone, invited: 1, rsvp: "pending", attendingCount: 0, hasResponse: false });
+  await page.evaluate((rows) => window.postMessage({ type: "WEDDING_PLANNER_IPLAN_ROWS", rows, syncedAt: new Date().toISOString() }, "*"), [
+    row("Both sides guest", "0507779006"),
+    row("Only iPlan guest", "0507779099"),
+  ]);
+
+  const bell = page.getByTestId("activity-bell-btn");
+  await expect(page.getByTestId("activity-bell-badge")).toHaveText("1");
+  await bell.click();
+  const check = page.getByTestId("iplan-count-check");
+  await expect(check).toContainText("ב-iPlan 2 רשומות · אצלנו 3 · הפרש 1");
+  const diff = page.getByTestId("iplan-count-diff");
+  await expect(diff).toContainText("רק ב-iPlan (1)");
+  await expect(diff).toContainText("Only iPlan guest");
+  await expect(diff).toContainText("רק אצלנו (2)");
+  await expect(diff).toContainText("Only ours guest");
+  await expect(diff).toContainText("Also only ours");
+  await expect(diff).not.toContainText("Both sides guest");
+
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("activity-bell-badge")).toHaveCount(0);
+  await bell.click();
+  await expect(page.getByTestId("iplan-count-diff")).toHaveCount(0);
+  await page.getByTestId("iplan-count-check-toggle").click();
+  await expect(page.getByTestId("iplan-count-diff")).toContainText("Only iPlan guest");
+});
+
 test("Mobile viewport (375x812) layout of IplanSyncModal has concise text and zero overlapping elements", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 375, height: 812 });

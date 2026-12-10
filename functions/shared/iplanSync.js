@@ -815,6 +815,11 @@ export function reconcileIplan({
     }
   }
 
+  const ambiguousGuestIds = new Set(ambiguous.flatMap((a) => a.guests.map((g) => g.id)));
+  const missingInIplan = (guests || [])
+    .filter((g) => g && !matchedGuestIds.has(g.id) && !ambiguousGuestIds.has(g.id))
+    .map((g) => ({ id: g.id, name: g.name || "ללא שם", phone: g.phone || "" }));
+
   return {
     updates,
     unansweredLocals,
@@ -823,6 +828,7 @@ export function reconcileIplan({
     totalIplanRows: normalizedRows.length,
     unmatched,
     ambiguous,
+    missingInIplan,
   };
 }
 

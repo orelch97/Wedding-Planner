@@ -203,7 +203,7 @@ function parseExportBytes(bytes) {
  * כך שגם כאשר המשתמש מסנן ב-iPlan לפי שם בודד (למשל "נריה"), הרשומה מתעדכנת
  * בתוך תמונת המצב המלאה (538 הזמנות) בלי לאבד את שאר ההזמנות.
  */
-function mergeRows(baseRows = [], overlayRows = []) {
+function mergeRows(baseRows = [], overlayRows = [], { appendNew = true } = {}) {
   if (!overlayRows || overlayRows.length === 0) return baseRows;
   if (!baseRows || baseRows.length === 0) return overlayRows;
 
@@ -244,7 +244,7 @@ function mergeRows(baseRows = [], overlayRows = []) {
       };
       if (!merged.breakdown) delete merged.breakdown;
       result[targetIdx] = merged;
-    } else if (inc.name || inc.phone) {
+    } else if (appendNew && (inc.name || inc.phone)) {
       const newIdx = result.length;
       result.push({ ...inc });
       if (pk) indexByPhone.set(pk, newIdx);
@@ -353,7 +353,8 @@ async function ingestFromPage({ exportBase64, domRows = [], filterActive = false
       merged = exportRows;
     } else {
       merged = mergeRows(merged, exportRows);
-      merged = mergeRows(merged, domRows);
+      //  Screen text (e.g. an "ok" button) is not an invitation; new invitations arrive with the export.
+      merged = mergeRows(merged, domRows, { appendNew: merged.length === 0 });
     }
 
     const syncedAt = new Date().toISOString();

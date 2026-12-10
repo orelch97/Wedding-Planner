@@ -272,12 +272,14 @@ export function IplanSyncModal({
 
   const reconciliation = useMemo(() => {
     if (!displayedSource?.rows?.length) return null;
-    return reconcileIplan({
+    const result = reconcileIplan({
       guests,
       rows: displayedSource.rows,
       includeUnansweredReset,
       iplanManagedRsvp,
     });
+    //  A manually chosen file may be filtered, so it cannot tell which guests are missing from iPlan.
+    return displayedSource.kind === "manual" ? { ...result, missingInIplan: [] } : result;
   }, [guests, displayedSource, includeUnansweredReset, iplanManagedRsvp]);
 
   const selectedGuestIds = useMemo(() => {
@@ -751,7 +753,9 @@ export function IplanSyncModal({
               )}
 
               {/* Collapsible unmatched / ambiguous info */}
-              {(reconciliation.ambiguous.length > 0 || reconciliation.unmatched.length > 0) && (
+              {(reconciliation.ambiguous.length > 0 ||
+                reconciliation.unmatched.length > 0 ||
+                reconciliation.missingInIplan.length > 0) && (
                 <div className="rounded-2xl border border-slate-200 bg-slate-50/70">
                   <button
                     type="button"
@@ -760,7 +764,8 @@ export function IplanSyncModal({
                   >
                     <span>
                       פירוט שורות שלא עודכנו ({reconciliation.ambiguous.length} כפולים ·{" "}
-                      {reconciliation.unmatched.length} לא ברשימה שלנו)
+                      {reconciliation.unmatched.length} לא ברשימה שלנו ·{" "}
+                      {reconciliation.missingInIplan.length} לא ב-iPlan)
                     </span>
                     {showDetails ? (
                       <ChevronUp size={16} className="shrink-0" />
@@ -799,6 +804,21 @@ export function IplanSyncModal({
                                 ) : (
                                   "(ללא טלפון ב-iPlan)"
                                 )}
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {reconciliation.missingInIplan.length > 0 && (
+                        <div data-testid="iplan-missing-in-iplan">
+                          <p className="mb-1 font-bold text-slate-700">
+                            רשומות אצלנו שאינן ב-iPlan:
+                          </p>
+                          <ul className="space-y-1 pr-3">
+                            {reconciliation.missingInIplan.map((g) => (
+                              <li key={g.id}>
+                                {g.name}{" "}
+                                {g.phone ? <span dir="ltr">({g.phone})</span> : "(ללא נייד)"}
                               </li>
                             ))}
                           </ul>
@@ -919,6 +939,72 @@ const FOURTEEN_DAYS_MS = 14 * 24 * 60 * 60 * 1000;
  * - מאפשר הסתרה של עדכון בודד (X) או ניקוי כל ההתראות בלחיצה אחת ("נקה הכל").
  * - מסתיר אוטומטית עדכונים ישנים מעל 14 יום.
  */
+function IplanCountCheck({ countCheck, expanded, onToggle }) {
+  const { iplanCount = 0, ourCount = 0, onlyInIplan = [], onlyInOurs = [], ambiguous = [] } = countCheck;
+  const hasDiff = onlyInIplan.length > 0 || onlyInOurs.length > 0 || ambiguous.length > 0;
+  if (!hasDiff && iplanCount === ourCount) {
+    return (
+      <p
+        data-testid="iplan-count-check"
+        className="border-b border-sage-200 bg-sage-50/60 px-3.5 py-2 text-[11px] font-semibold text-sage-700"
+      >
+        ✓ מספר הרשומות זהה: {iplanCount} ב-iPlan ו-{ourCount} אצלנו
+      </p>
+    );
+  }
+  const gap = Math.abs(iplanCount - ourCount);
+  const sections = [
+    { key: "iplan", title: "רק ב-iPlan", items: onlyInIplan.map((r) => ({ name: r.name, phone: r.phone })) },
+    { key: "ours", title: "רק אצלנו", items: onlyInOurs.map((g) => ({ name: g.name, phone: g.phone })) },
+    {
+      key: "dup",
+      title: "כפולים — לא הותאמו",
+      items: ambiguous.map((a) => ({ name: a.guests.map((g) => g.name).join(", ") || a.iplanRows.map((r) => r.name).join(", "), phone: a.phone })),
+    },
+  ].filter((s) => s.items.length > 0);
+  return (
+    <div data-testid="iplan-count-check" className="border-b border-amber-200 bg-amber-50">
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={expanded}
+        data-testid="iplan-count-check-toggle"
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-right text-[11px] font-semibold text-amber-900 transition hover:bg-amber-100/60"
+      >
+        <span>
+          ⚠ ב-iPlan {iplanCount} רשומות · אצלנו {ourCount}
+          {gap > 0 ? ` · הפרש ${gap}` : " · יש רשומות שונות"}
+        </span>
+        {expanded ? <ChevronUp size={14} className="shrink-0" /> : <ChevronDown size={14} className="shrink-0" />}
+      </button>
+      {expanded && (
+        <div data-testid="iplan-count-diff" className="max-h-56 space-y-2.5 overflow-y-auto border-t border-amber-200 bg-white/70 px-3.5 py-2.5 text-[11px] text-slate-700">
+          {sections.map((s) => (
+            <div key={s.key}>
+              <p className="mb-1 font-bold text-amber-900">
+                {s.title} ({s.items.length}):
+              </p>
+              <ul className="space-y-0.5 pr-3">
+                {s.items.map((item, idx) => (
+                  <li key={`${s.key}-${idx}`} className="break-words">
+                    {item.name}
+                    {item.phone ? (
+                      <>
+                        {" "}
+                        <span dir="ltr" className="text-slate-500">({item.phone})</span>
+                      </>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function ActivityBell({
   activity = [],
   userId = "anon",
@@ -928,14 +1014,36 @@ export function ActivityBell({
   snapshotCapturedAt = null,
   snapshotDevice = "",
   serverSync = null,
+  countCheck = null,
 }) {
   const [open, setOpen] = useState(false);
   const [expandedBatchIds, setExpandedBatchIds] = useState(() => new Set());
+  const [showCountDiff, setShowCountDiff] = useState(false);
   const menuRef = useRef(null);
   const bellButtonRef = useRef(null);
 
   const seenStorageKey = `wp_activity_seen_${userId || "anon"}_${weddingId || "local"}`;
   const dismissedStorageKey = `wp_activity_dismissed_${userId || "anon"}_${weddingId || "local"}`;
+  const countSeenStorageKey = `wp_iplan_count_seen_${userId || "anon"}_${weddingId || "local"}`;
+
+  const countDiffSignature = useMemo(() => {
+    if (!countCheck) return "";
+    const { onlyInIplan = [], onlyInOurs = [], ambiguous = [] } = countCheck;
+    if (!onlyInIplan.length && !onlyInOurs.length && !ambiguous.length) return "";
+    return [
+      ...onlyInIplan.map((r) => `i:${r.name}|${r.phone}`),
+      ...onlyInOurs.map((g) => `o:${g.id}`),
+      ...ambiguous.map((a) => `a:${a.phoneKey}`),
+    ].sort().join("\n");
+  }, [countCheck]);
+  const [seenCountSignature, setSeenCountSignature] = useState(() => {
+    try {
+      return localStorage.getItem(countSeenStorageKey) || "";
+    } catch {
+      return "";
+    }
+  });
+  const countDiffIsNew = Boolean(countDiffSignature) && countDiffSignature !== seenCountSignature;
 
   const [seenTimestamp, setSeenTimestamp] = useState(0);
   const [mountNow] = useState(() => Date.now());
@@ -1010,7 +1118,8 @@ export function ActivityBell({
     }).length;
   }, [visibleActivity, lastSeenAt, userId]);
 
-  const badgeCount = unreadActivityCount + (pendingIplanCount > 0 ? pendingIplanCount : 0);
+  const badgeCount =
+    unreadActivityCount + (pendingIplanCount > 0 ? pendingIplanCount : 0) + (countDiffIsNew ? 1 : 0);
 
   function saveDismissedState(next) {
     setDismissedState(next);
@@ -1052,8 +1161,11 @@ export function ActivityBell({
     if (next) {
       const now = Date.now();
       setSeenTimestamp(now);
+      setShowCountDiff(countDiffIsNew);
+      setSeenCountSignature(countDiffSignature);
       try {
         localStorage.setItem(seenStorageKey, String(now));
+        localStorage.setItem(countSeenStorageKey, countDiffSignature);
       } catch {
         /* ignore storage quota */
       }
@@ -1137,6 +1249,14 @@ export function ActivityBell({
                   ? "⚠ החיבור של השרת ל-iPlan הסתיים — פתחו את iPlan פעם אחת במחשב עם התוסף כדי לחדש אותו"
                   : "⚠ השרת לא הצליח לקרוא מ-iPlan בבדיקה האחרונה. הוא ינסה שוב בעוד רבע שעה."}
             </p>
+          )}
+
+          {countCheck && (
+            <IplanCountCheck
+              countCheck={countCheck}
+              expanded={showCountDiff}
+              onToggle={() => setShowCountDiff((v) => !v)}
+            />
           )}
 
           {onOpenIplanModal && (

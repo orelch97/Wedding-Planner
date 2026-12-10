@@ -11045,10 +11045,21 @@ function WeddingApp({
 
   const iplanManagedRsvp = useMemo(() => buildIplanManagedRsvpMap(iplanActivity), [iplanActivity]);
 
-  const pendingIplanCount = useMemo(() => {
-    if (!iplanSnapshot?.rows?.length) return 0;
-    return reconcileIplan({ guests, rows: iplanSnapshot.rows, iplanManagedRsvp }).updates.length;
+  const iplanReconciliation = useMemo(() => {
+    if (!iplanSnapshot?.rows?.length) return null;
+    return reconcileIplan({ guests, rows: iplanSnapshot.rows, iplanManagedRsvp });
   }, [guests, iplanSnapshot, iplanManagedRsvp]);
+  const pendingIplanCount = iplanReconciliation?.updates.length || 0;
+  const iplanCountCheck = useMemo(() => {
+    if (!iplanReconciliation) return null;
+    return {
+      iplanCount: iplanReconciliation.totalIplanRows,
+      ourCount: guests.length,
+      onlyInIplan: iplanReconciliation.unmatched,
+      onlyInOurs: iplanReconciliation.missingInIplan,
+      ambiguous: iplanReconciliation.ambiguous,
+    };
+  }, [iplanReconciliation, guests.length]);
   const hasIplanSource =
     iplanExtensionAvailable ||
     Boolean(iplanSnapshot?.rows?.length);
@@ -12510,6 +12521,7 @@ function WeddingApp({
                   snapshotCapturedAt={iplanSnapshot?.capturedAt || iplanSnapshot?.syncedAt || null}
                   snapshotDevice={iplanSnapshot?.deviceLabel || ""}
                   serverSync={iplanSnapshot?.serverSync || null}
+                  countCheck={iplanCountCheck}
                 />
               </div>
             )}

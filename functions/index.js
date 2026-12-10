@@ -1260,10 +1260,10 @@ async function commitIplanChanges(env, weddingId, cleanChanges, { source, byUid,
   return { updatedCount: cleanChanges.length, batchId };
 }
 
-/*  Every 15 minutes the server downloads the iPlan export with the session the extension shared,
+/*  Every 5 minutes the server downloads the iPlan export with the session the extension shared,
  *  stores it like an extension upload and applies the safe RSVP updates itself.  */
 exports.iplanServerSync = onSchedule(
-  { region: REGION, schedule: "every 15 minutes", timeZone: "Asia/Jerusalem", timeoutSeconds: 300 },
+  { region: REGION, schedule: "every 5 minutes", timeZone: "Asia/Jerusalem", timeoutSeconds: 300 },
   async () => {
     const sessions = await db.collectionGroup("iplan").get();
     for (const sessionDoc of sessions.docs) {

@@ -268,7 +268,7 @@
   }
 
   let lastExportFetchedAt = 0;
-  const EXPORT_FETCH_COOLDOWN_MS = 180_000; // 3 דקות בין משיכות export.xls אוטומטיות כדי לא להעמיס על שרת iPlan
+  const EXPORT_FETCH_COOLDOWN_MS = 60_000;
 
   //  Same request iPlan's own "export to Excel" button sends: POST with the CSRF token and grid parameters.
   async function buildExportForm(invitationsUrl) {
@@ -395,6 +395,12 @@
 
       if (res && res.ok) {
         const count = res.rowCount || 0;
+        //  An invitation just added in iPlan is on screen but not in the stored list: fetch the full export now.
+        if (res.unknownDomRows > 0 && !exportBase64 && Date.now() - lastExportFetchedAt > 10_000) {
+          syncInProgress = false;
+          await runSync({ includeExport: true, forceExport: true, source: "iplan-new-row" });
+          return;
+        }
         if (res.uploadedToCloud) {
           badge.style.background = "#059669";
           badge.textContent = res.staleInCloud
@@ -445,7 +451,7 @@
     }
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
-      runSync({ includeExport: false, forceExport: false, source: "iplan-dom-change" });
+      runSync({ includeExport: !isSearchFilterActiveOnPage(), forceExport: false, source: "iplan-dom-change" });
     }, 1500);
   }
 

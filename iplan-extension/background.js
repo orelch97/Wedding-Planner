@@ -203,7 +203,7 @@ function parseExportBytes(bytes) {
  * כך שגם כאשר המשתמש מסנן ב-iPlan לפי שם בודד (למשל "נריה"), הרשומה מתעדכנת
  * בתוך תמונת המצב המלאה (538 הזמנות) בלי לאבד את שאר ההזמנות.
  */
-function mergeRows(baseRows = [], overlayRows = [], { appendNew = true } = {}) {
+function mergeRows(baseRows = [], overlayRows = [], { appendNew = true, skipped = null } = {}) {
   if (!overlayRows || overlayRows.length === 0) return baseRows;
   if (!baseRows || baseRows.length === 0) return overlayRows;
 
@@ -249,6 +249,8 @@ function mergeRows(baseRows = [], overlayRows = [], { appendNew = true } = {}) {
       result.push({ ...inc });
       if (pk) indexByPhone.set(pk, newIdx);
       if (nk) indexByName.set(nk, newIdx);
+    } else if (skipped && inc.phone) {
+      skipped.push(inc);
     }
   }
 
@@ -311,7 +313,7 @@ async function uploadRowsToCloud(rows, source = "extension", capturedAt = new Da
       source,
       capturedAt,
       deviceLabel: await getDeviceLabel(),
-      //  Lets the wedding server keep reading iPlan every 15 minutes while this computer is off.
+      //  Lets the wedding server keep reading iPlan every 5 minutes while this computer is off.
       iplanSession: await readIplanSession(),
       rows,
     }),
@@ -348,13 +350,22 @@ async function ingestFromPage({ exportBase64, domRows = [], filterActive = false
 
     // אם הייצוא הוא מלא (>= 500 הזמנות וללא סינון), הוא הופך לבסיס החדש; אחרת ממזגים לתוך הבסיס הקיים
     let merged = currentRows;
+    const unknownDomRows = [];
     if (exportRows.length >= 450 && !filterActive) {
       //  The full export is the whole list; DOM scraping also picks up hidden delete dialogs ("מחיקת ...").
       merged = exportRows;
     } else {
       merged = mergeRows(merged, exportRows);
       //  Screen text (e.g. an "ok" button) is not an invitation; new invitations arrive with the export.
-      merged = mergeRows(merged, domRows, { appendNew: merged.length === 0 });
+      merged = mergeRows(merged, domRows, { appendNew: merged.length === 0, skipped: unknownDomRows });
+    }
+
+    //  Re-sending an unchanged stored list with a new time would hide newer invitations the server already read.
+    if (!exportRows.length && JSON.stringify(merged) === JSON.stringify(currentRows)) {
+      const { lastSyncState } = await chrome.storage.local.get("lastSyncState");
+      if (lastSyncState?.ok && lastSyncState.uploadedToCloud) {
+        return { ...lastSyncState, rows: merged, unknownDomRows: unknownDomRows.length };
+      }
     }
 
     const syncedAt = new Date().toISOString();
@@ -386,7 +397,7 @@ async function ingestFromPage({ exportBase64, domRows = [], filterActive = false
       lastSyncedRows: merged,
     });
 
-    return { ...state, rows: merged };
+    return { ...state, rows: merged, unknownDomRows: unknownDomRows.length };
   } catch (err) {
     const state = {
       ok: false,

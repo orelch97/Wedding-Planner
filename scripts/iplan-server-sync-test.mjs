@@ -24,12 +24,22 @@ function exportBytes(rows) {
   XLSX.utils.book_append_sheet(wb, sheet, "הזמנות");
   return new Uint8Array(XLSX.write(wb, { type: "array", bookType: "xls" }));
 }
-const fakeFetch = (bytes, { status = 200, setCookie = [] } = {}) => async () => ({
-  status,
-  ok: status >= 200 && status < 300,
-  headers: { getSetCookie: () => setCookie },
-  arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-});
+const invitationsPage = `<html><head><meta name="csrf-param" content="authenticity_token" />
+<meta name="csrf-token" content="tok123" /></head><body><div data-config="{&quot;server_params&quot;:{&quot;grid_id&quot;:&quot;grid_1&quot;,&quot;filter_free_text&quot;:&quot;לוי&quot;,&quot;filter_side&quot;:&quot;all&quot;}}"></div></body></html>`;
+const posts = [];
+const fakeFetch = (bytes, { status = 200, setCookie = [], page = invitationsPage, pageStatus = 200 } = {}) => async (url, init = {}) => {
+  const isExport = String(url).endsWith("/export.xls");
+  if (isExport) posts.push({ method: init.method, body: String(init.body || "") });
+  const body = isExport ? bytes : new TextEncoder().encode(page);
+  const code = isExport ? status : pageStatus;
+  return {
+    status: code,
+    ok: code >= 200 && code < 300,
+    headers: { getSetCookie: () => (isExport ? setCookie : []) },
+    text: async () => new TextDecoder().decode(body),
+    arrayBuffer: async () => body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength),
+  };
+};
 
 const env = "test";
 const weddingId = `server-sync-${Date.now()}`;
@@ -47,6 +57,8 @@ const bytes = exportBytes([
 ]);
 let status = await runIplanServerSync(env, weddingId, await sessionRef.get(), { fetchImpl: fakeFetch(bytes, { setCookie: ["_production_iplan_app_session=rotated; path=/; HttpOnly"] }) });
 check("download succeeds", status.ok === true && status.rowCount === 2);
+const sent = new URLSearchParams(posts[0]?.body || "");
+check("export is posted with CSRF token and an unfiltered grid", posts[0]?.method === "POST" && sent.get("authenticity_token") === "tok123" && sent.get("grid_id") === "grid_1" && sent.get("filter_free_text") === "" && sent.get("filter_side") === "all");
 let snap = await wedding.collection("iplan").doc("snapshot").get();
 check("snapshot stored from server", snap.get("rowCount") === 2 && snap.get("source") === "server" && snap.get("serverSync")?.ok === true);
 const g1 = (await wedding.collection("guests").doc("1").get()).data();
@@ -69,5 +81,13 @@ const htmlLogin = new TextEncoder().encode("<html>sign in</html>");
 await sessionRef.update({ expired: false });
 status = await runIplanServerSync(env, weddingId, await sessionRef.get(), { fetchImpl: fakeFetch(htmlLogin) });
 check("sign-in page instead of spreadsheet counts as expired", status.error === "session_expired");
+
+await sessionRef.update({ expired: false });
+status = await runIplanServerSync(env, weddingId, await sessionRef.get(), { fetchImpl: fakeFetch(bytes, { pageStatus: 302 }) });
+check("redirect from the invitations page counts as expired", status.error === "session_expired");
+
+await sessionRef.update({ expired: false });
+status = await runIplanServerSync(env, weddingId, await sessionRef.get(), { fetchImpl: fakeFetch(bytes, { page: "<html>sign in</html>" }) });
+check("invitations page without export form counts as expired", status.error === "session_expired");
 
 process.exit(failed ? 1 : 0);

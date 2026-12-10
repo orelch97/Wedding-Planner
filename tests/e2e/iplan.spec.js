@@ -654,6 +654,37 @@ test("a newer iPlan snapshot cannot silently replace an open review; only explic
   await expect(page.getByText("עודכנו אישורי הגעה עבור 1 רשומות", { exact: true })).toHaveCount(0);
 });
 
+test("rows deleted in iPlan disappear from the review once a newer full list arrives; an older list is ignored", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUpIplanOwner(page, "iplan-deleted-rows");
+  await navigateTo(page, "guests");
+  await page.evaluate(async () => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    await store.cloudSeed(wedding.id, {
+      guests: [{ id: 905, name: "Kept guest", phone: "050-777-9005", seats: 1, rsvp: "pending", attendingCount: null, gift: 0 }],
+    });
+  });
+  await expect(page.getByText("1 רשומות ברשימה")).toBeVisible({ timeout: 30_000 });
+
+  const kept = { name: "Kept guest", phone: "0507779005", invited: 1, rsvp: "pending", attendingCount: 0, hasResponse: false };
+  const stillInIplan = { name: "Still in iPlan only", phone: "", invited: 1, rsvp: "pending", attendingCount: 0, hasResponse: false };
+  const deletedLater = { name: "Deleted from iPlan", phone: "", invited: 1, rsvp: "pending", attendingCount: 0, hasResponse: false };
+  const postSnapshot = (rows, syncedAt) => page.evaluate(({ rows, syncedAt }) => window.postMessage({
+    type: "WEDDING_PLANNER_IPLAN_ROWS",
+    rows,
+    syncedAt,
+  }, "*"), { rows, syncedAt });
+
+  await postSnapshot([kept, stillInIplan, deletedLater], "2026-10-21T12:00:00.000Z");
+  await postSnapshot([kept, stillInIplan], "2026-10-21T12:05:00.000Z");
+  await postSnapshot([kept, stillInIplan, deletedLater], "2026-10-21T11:00:00.000Z");
+  const modal = await openIplanModalFromBell(page);
+  await modal.getByText("פירוט שורות שלא עודכנו").click();
+  await expect(modal.getByText("Still in iPlan only")).toBeVisible();
+  await expect(modal.getByText("Deleted from iPlan")).toHaveCount(0);
+});
+
 test("Mobile viewport (375x812) layout of IplanSyncModal has concise text and zero overlapping elements", async ({ page }) => {
   test.setTimeout(120_000);
   await page.setViewportSize({ width: 375, height: 812 });

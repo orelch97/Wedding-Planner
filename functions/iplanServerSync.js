@@ -10,21 +10,79 @@ function sessionExpired() {
   return Object.assign(new Error("The iPlan session has ended."), { code: "session_expired" });
 }
 
+function sessionCookieFrom(res) {
+  return (res.headers.getSetCookie?.() || [])
+    .map((value) => value.split(";")[0])
+    .find((value) => value.startsWith(`${IPLAN_SESSION_COOKIE}=`))
+    ?.slice(IPLAN_SESSION_COOKIE.length + 1) || null;
+}
+
+const decodeHtml = (text) => text.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+
+/** Reads the CSRF token and the grid parameters iPlan's own "export to Excel" button posts. */
+function exportFormFromPage(html) {
+  const csrfParam = html.match(/<meta name="csrf-param" content="([^"]+)"/)?.[1];
+  const csrfToken = html.match(/<meta name="csrf-token" content="([^"]+)"/)?.[1];
+  const decoded = decodeHtml(html);
+  const start = decoded.indexOf("{", decoded.indexOf('"server_params":'));
+  if (!csrfParam || !csrfToken || decoded.indexOf('"server_params":') < 0 || start < 0) return null;
+  let depth = 0;
+  let end = start;
+  for (; end < decoded.length; end++) {
+    if (decoded[end] === "{") depth++;
+    else if (decoded[end] === "}" && --depth === 0) break;
+  }
+  let params;
+  try {
+    params = JSON.parse(decoded.slice(start, end + 1));
+  } catch {
+    return null;
+  }
+  //  A search left active in iPlan would export only part of the list.
+  for (const key of Object.keys(params)) {
+    if (key.startsWith("filter_")) params[key] = params[key] === "all" ? "all" : "";
+  }
+  const body = new URLSearchParams();
+  for (const [key, value] of Object.entries({ ...params, [csrfParam]: csrfToken, _method: "POST" })) {
+    body.append(key, value == null ? "" : String(value));
+  }
+  return body;
+}
+
 async function downloadIplanRows({ cookie, eventId, fetchImpl = fetch }) {
-  const url = `${IPLAN_ORIGIN}/he-IL/client/events/${encodeURIComponent(eventId)}/invitations/export.xls`;
-  const res = await fetchImpl(url, {
+  const eventPath = `${IPLAN_ORIGIN}/he-IL/client/events/${encodeURIComponent(eventId)}/invitations`;
+  //  iPlan serves the invitations grid (and its export form) only to desktop-browser user agents.
+  const headers = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept-Language": "he-IL,he;q=0.9",
+  };
+  const pageRes = await fetchImpl(eventPath, {
     redirect: "manual",
-    headers: {
-      Cookie: `${IPLAN_SESSION_COOKIE}=${cookie}`,
-      Accept: "application/vnd.ms-excel,application/octet-stream,*/*",
-    },
+    headers: { ...headers, Cookie: `${IPLAN_SESSION_COOKIE}=${cookie}`, Accept: "text/html" },
     signal: AbortSignal.timeout(30_000),
   });
-  const refreshedCookie =
-    (res.headers.getSetCookie?.() || [])
-      .map((value) => value.split(";")[0])
-      .find((value) => value.startsWith(`${IPLAN_SESSION_COOKIE}=`))
-      ?.slice(IPLAN_SESSION_COOKIE.length + 1) || null;
+  if ([301, 302, 303, 307, 308, 401, 403].includes(pageRes.status)) throw sessionExpired();
+  if (!pageRes.ok) throw new Error(`iPlan page failed (${pageRes.status}).`);
+  let currentCookie = sessionCookieFrom(pageRes) || cookie;
+  const form = exportFormFromPage(await pageRes.text());
+  if (!form) throw sessionExpired();
+
+  //  iPlan answers GET export.xls with 500; its export button posts a form.
+  const res = await fetchImpl(`${eventPath}/export.xls`, {
+    method: "POST",
+    redirect: "manual",
+    headers: {
+      ...headers,
+      Cookie: `${IPLAN_SESSION_COOKIE}=${currentCookie}`,
+      Accept: "application/vnd.ms-excel,application/octet-stream,*/*",
+      "Content-Type": "application/x-www-form-urlencoded",
+      Referer: eventPath,
+    },
+    body: form.toString(),
+    signal: AbortSignal.timeout(60_000),
+  });
+  currentCookie = sessionCookieFrom(res) || currentCookie;
+  const refreshedCookie = currentCookie !== cookie ? currentCookie : null;
   if ([301, 302, 303, 307, 308, 401, 403].includes(res.status)) throw sessionExpired();
   if (!res.ok) throw new Error(`iPlan export failed (${res.status}).`);
 

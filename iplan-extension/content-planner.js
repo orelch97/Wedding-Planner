@@ -15,7 +15,7 @@
           {
             type: "WEDDING_PLANNER_IPLAN_ROWS",
             rows: statusRes.rows,
-            syncedAt: statusRes.lastSyncState?.syncedAt || new Date().toISOString(),
+            syncedAt: statusRes.lastSyncState?.syncedAt || "",
           },
           "*"
         );

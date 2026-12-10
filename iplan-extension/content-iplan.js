@@ -206,6 +206,7 @@
           invited = Number(texts[1]?.replace(/[^\d]/g, "")) || 1;
         }
         if (!name || /^(הזמנה עבור|שם פרטי|סה"כ|סיכום)$/i.test(name)) continue;
+        if (/^מחיקת\s/.test(name)) continue;
 
         let phone = "";
         for (let i = 2; i < tds.length; i++) {
@@ -269,27 +270,66 @@
   let lastExportFetchedAt = 0;
   const EXPORT_FETCH_COOLDOWN_MS = 180_000; // 3 דקות בין משיכות export.xls אוטומטיות כדי לא להעמיס על שרת iPlan
 
+  //  Same request iPlan's own "export to Excel" button sends: POST with the CSRF token and grid parameters.
+  async function buildExportForm(invitationsUrl) {
+    let html = document.documentElement.outerHTML;
+    if (!html.includes("server_params")) {
+      const pageRes = await fetch(invitationsUrl, { credentials: "same-origin", cache: "no-store" });
+      if (!pageRes.ok) return null;
+      html = await pageRes.text();
+    }
+    const csrfParam = html.match(/<meta name="csrf-param" content="([^"]+)"/)?.[1];
+    const csrfToken = html.match(/<meta name="csrf-token" content="([^"]+)"/)?.[1];
+    const decoded = html.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&");
+    const marker = decoded.indexOf('"server_params":');
+    if (!csrfParam || !csrfToken || marker < 0) return null;
+    const start = decoded.indexOf("{", marker);
+    let depth = 0;
+    let end = start;
+    for (; end < decoded.length; end++) {
+      if (decoded[end] === "{") depth++;
+      else if (decoded[end] === "}" && --depth === 0) break;
+    }
+    let params;
+    try {
+      params = JSON.parse(decoded.slice(start, end + 1));
+    } catch {
+      return null;
+    }
+    // A search left active in iPlan would export only part of the list.
+    for (const key of Object.keys(params)) {
+      if (key.startsWith("filter_")) params[key] = params[key] === "all" ? "all" : "";
+    }
+    const body = new URLSearchParams();
+    for (const [key, value] of Object.entries({ ...params, [csrfParam]: csrfToken, _method: "POST" })) {
+      body.append(key, value == null ? "" : String(value));
+    }
+    return body;
+  }
+
   async function fetchExportBase64SameOrigin(forceExport = false) {
     const now = Date.now();
     if (!forceExport && now - lastExportFetchedAt < EXPORT_FETCH_COOLDOWN_MS) {
       return null;
     }
 
-    const linkEl = document.querySelector('a[href*="export.xls"], a[href*="invitations/export"]');
     const eventMatch = location.pathname.match(/\/events\/(\d+)/);
     const eventId = eventMatch ? eventMatch[1] : "284821";
-    const exportUrl =
-      linkEl?.href || `${location.origin}/he-IL/client/events/${eventId}/invitations/export.xls`;
+    const invitationsUrl = `${location.origin}/he-IL/client/events/${eventId}/invitations`;
 
     try {
       lastExportFetchedAt = now;
-      const response = await fetch(exportUrl, {
-        method: "GET",
+      const form = await buildExportForm(invitationsUrl);
+      if (!form) return null;
+      const response = await fetch(`${invitationsUrl}/export.xls`, {
+        method: "POST",
         credentials: "same-origin",
         cache: "no-store",
         headers: {
           Accept: "application/vnd.ms-excel,application/octet-stream,*/*",
+          "Content-Type": "application/x-www-form-urlencoded",
         },
+        body: form.toString(),
       });
       if (!response.ok || response.url.includes("sign_in")) {
         return null;

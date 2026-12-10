@@ -162,7 +162,7 @@ import ChecklistTemplateDialog from "./components/ChecklistTemplateDialog.jsx";
 import { computePending, isPendingEmpty, mergeRow, reapplyPending } from "./lib/pendingSync.js";
 import ModalHeader, { ModalFooter, MODAL_PANEL } from "./components/ModalHeader.jsx";
 import { IplanSyncModal, ActivityBell } from "./components/IplanSyncModal.jsx";
-import { buildIplanManagedRsvpMap, mergeIplanRows, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
+import { buildIplanManagedRsvpMap, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
 import { rebaseOnLatest } from "./lib/realtimeMerge.js";
 import { isAdminEmail } from "./lib/adminConfig.js";
 import { findDuplicatePhones, describeDuplicates, phoneDigits } from "./lib/guestDuplicates.js";
@@ -10970,21 +10970,11 @@ function WeddingApp({
           if (snap.rows.length) return { ...snap, rowCount: snap.rows.length };
           return prev ? { ...prev, serverSync: snap.serverSync } : prev;
         }
-        // הנתון שנקרא מ-iPlan מאוחר יותר גובר — כך גם איפוס ב-iPlan מגיע למערכת
+        // Each capture is the full iPlan list, so the newer one replaces the older (rows deleted in iPlan disappear).
         const prevTime = new Date(prev?.capturedAt || prev?.syncedAt || 0).getTime() || 0;
         const snapTime = new Date(snap.capturedAt || snap.syncedAt || 0).getTime() || 0;
-        const snapIsNewer = snapTime >= prevTime;
-        const nextRows = snapIsNewer
-          ? mergeIplanRows(prevRows, snap.rows)
-          : mergeIplanRows(snap.rows, prevRows);
-        return {
-          ...snap,
-          syncedAt: snapIsNewer ? snap.syncedAt : prev.syncedAt,
-          capturedAt: snapIsNewer ? snap.capturedAt || snap.syncedAt : prev.capturedAt || prev.syncedAt,
-          deviceLabel: snapIsNewer ? snap.deviceLabel : prev.deviceLabel,
-          rows: nextRows,
-          rowCount: nextRows.length,
-        };
+        if (snapTime < prevTime) return { ...prev, serverSync: snap.serverSync };
+        return { ...snap, capturedAt: snap.capturedAt || snap.syncedAt, rowCount: snap.rows.length };
       });
     });
     const unsubAct = subscribeActivity(weddingId, (remoteItems) => {
@@ -11023,15 +11013,15 @@ function WeddingApp({
         event.data.rows.length > 0
       ) {
         setIplanSnapshot((prev) => {
-          const prevRows = Array.isArray(prev?.rows) ? prev.rows : [];
           const incomingRows = event.data.rows;
-          // נתונים חיים מהתוסף הם תמיד העדכניים ביותר — הם גוברים (כולל איפוס ל"טרם השיבו")
-          const mergedRows =
-            prevRows.length > 0 ? mergeIplanRows(prevRows, incomingRows) : incomingRows;
-          const capturedAt = event.data.syncedAt || new Date().toISOString();
+          const capturedAt = String(event.data.syncedAt || "");
+          const incomingTime = new Date(capturedAt || 0).getTime() || 0;
+          const prevTime = new Date(prev?.capturedAt || prev?.syncedAt || 0).getTime() || 0;
+          // An undated or older list kept by the extension must not replace a newer cloud capture.
+          if (prev?.rows?.length && incomingTime < prevTime) return prev;
           return {
-            rows: mergedRows,
-            rowCount: mergedRows.length,
+            rows: incomingRows,
+            rowCount: incomingRows.length,
             source: "extension",
             syncedAt: capturedAt,
             capturedAt,

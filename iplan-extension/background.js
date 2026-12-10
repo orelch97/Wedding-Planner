@@ -349,7 +349,8 @@ async function ingestFromPage({ exportBase64, domRows = [], filterActive = false
     // אם הייצוא הוא מלא (>= 500 הזמנות וללא סינון), הוא הופך לבסיס החדש; אחרת ממזגים לתוך הבסיס הקיים
     let merged = currentRows;
     if (exportRows.length >= 450 && !filterActive) {
-      merged = mergeRows(exportRows, domRows);
+      //  The full export is the whole list; DOM scraping also picks up hidden delete dialogs ("מחיקת ...").
+      merged = exportRows;
     } else {
       merged = mergeRows(merged, exportRows);
       merged = mergeRows(merged, domRows);

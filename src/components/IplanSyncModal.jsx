@@ -156,7 +156,7 @@ export function IplanSyncModal({
       if (event.data.type === "WEDDING_PLANNER_IPLAN_ROWS" && Array.isArray(event.data.rows)) {
         setFetchingFromExtension(false);
         if (event.data.rows.length > 0) {
-          const receivedAt = event.data.syncedAt || new Date().toISOString();
+          const receivedAt = event.data.syncedAt || "";
           const incomingSource = {
             rows: event.data.rows,
             label: "סנכרון חי מתוסף Chrome של iPlan",
@@ -171,10 +171,7 @@ export function IplanSyncModal({
             manualRefreshPendingRef.current = false;
             if (manualRefreshTimerRef.current) clearTimeout(manualRefreshTimerRef.current);
             manualRefreshTimerRef.current = null;
-            const mergedRows = previous?.rows?.length
-              ? mergeIplanRows(previous.rows, event.data.rows)
-              : event.data.rows;
-            const refreshedSource = { ...incomingSource, rows: mergedRows, rowCount: mergedRows.length };
+            const refreshedSource = { ...incomingSource, rowCount: event.data.rows.length };
             reviewSourceRef.current = refreshedSource;
             setReviewSource(refreshedSource);
             setNewSnapshotAvailable(false);
@@ -182,8 +179,7 @@ export function IplanSyncModal({
             reviewSourceRef.current = incomingSource;
             setReviewSource(incomingSource);
           } else {
-            const mergedRows = mergeIplanRows(previous.rows, event.data.rows);
-            if (JSON.stringify(mergedRows) !== JSON.stringify(previous.rows)) {
+            if (JSON.stringify(event.data.rows) !== JSON.stringify(previous.rows)) {
               setNewSnapshotAvailable(true);
             }
           }
@@ -215,16 +211,15 @@ export function IplanSyncModal({
   const activeSource = useMemo(() => {
     const cloudRows = Array.isArray(cloudSnapshot?.rows) ? cloudSnapshot.rows : [];
     const extRows = Array.isArray(extensionRows) ? extensionRows : [];
-    // מיזוג לפי עדכניות: הנתון שסונכרן מאוחר יותר גובר (כולל איפוס ב-iPlan ל"טרם השיבו"),
-    // ושורות שמופיעות רק באחד המקורות נשמרות — כך משיכה חלקית לעולם לא מעלימה עדכונים.
+    // Both sources hold the full iPlan list, so the newer capture wins whole (rows deleted in iPlan disappear).
     const extIsNewer =
       (new Date(extensionSyncedAt || 0).getTime() || 0) >=
-      (new Date(cloudSnapshot?.syncedAt || 0).getTime() || 0);
+      (new Date(cloudSnapshot?.capturedAt || cloudSnapshot?.syncedAt || 0).getTime() || 0);
     const baseAutoRows =
       cloudRows.length > 0 && extRows.length > 0
         ? extIsNewer
-          ? mergeIplanRows(cloudRows, extRows)
-          : mergeIplanRows(extRows, cloudRows)
+          ? extRows
+          : cloudRows
         : extRows.length > 0
           ? extRows
           : cloudRows;
@@ -241,15 +236,7 @@ export function IplanSyncModal({
         kind: "manual",
       };
     }
-    if (extRows.length > 0 && cloudRows.length > 0) {
-      return {
-        rows: baseAutoRows,
-        label: "סנכרון חי מתוסף Chrome של iPlan",
-        syncedAt: extensionSyncedAt || cloudSnapshot?.syncedAt,
-        kind: "extension-live",
-      };
-    }
-    if (extRows.length > 0) {
+    if (extRows.length > 0 && (cloudRows.length === 0 || extIsNewer)) {
       return {
         rows: extRows,
         label: "סנכרון חי מתוסף Chrome של iPlan",

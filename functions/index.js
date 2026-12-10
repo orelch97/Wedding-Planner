@@ -20,6 +20,8 @@
  * ========================================================================== */
 
 const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
+const { onSchedule } = require("firebase-functions/v2/scheduler");
+const { downloadIplanRows, planAutoChanges } = require("./iplanServerSync.js");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
@@ -1085,33 +1087,31 @@ exports.iplanExtensionSync = onRequest({ region: REGION, cors: true }, async (re
     }
 
     const rows = rawRows.map(sanitizeIplanRow).filter(Boolean);
-    await weddingRef(env, weddingId)
-      .collection("iplan")
-      .doc("snapshot")
-      .set({
-        rows,
-        rowCount: rows.length,
+    const parsedCapture = Date.parse(String(body.capturedAt || ""));
+    const capturedAt = new Date(Number.isFinite(parsedCapture) ? Math.min(parsedCapture, Date.now()) : Date.now());
+    const deviceLabel = String(body.deviceLabel || "").trim().slice(0, 60);
+    const snapshot = { rows, eventId, capturedAt, deviceLabel, source: "extension" };
+    const stored = await storeIplanSnapshot(env, weddingId, snapshot);
+
+    //  The browser's live iPlan session lets the server keep downloading while no computer is on.
+    const iplanSession = typeof body.iplanSession === "string" ? body.iplanSession.trim() : "";
+    if (iplanSession && iplanSession.length <= 8192 && /^[\w%=+/.\-]+$/.test(iplanSession)) {
+      await weddingRef(env, weddingId).collection("iplan").doc("serverSession").set({
+        cookie: iplanSession,
         eventId,
-        source: "extension",
-        syncedAt: FieldValue.serverTimestamp(),
+        deviceLabel,
+        savedAt: FieldValue.serverTimestamp(),
+        expired: false,
       });
+    }
 
     const mirrorEnv = env === "prod" ? "test" : "prod";
     const mirrorAuthDoc = await weddingRef(mirrorEnv, weddingId).collection("iplan").doc("auth").get();
     if (mirrorAuthDoc.exists && mirrorAuthDoc.get("tokenHash") === hashToken(token)) {
-      await weddingRef(mirrorEnv, weddingId)
-        .collection("iplan")
-        .doc("snapshot")
-        .set({
-          rows,
-          rowCount: rows.length,
-          eventId,
-          source: "extension",
-          syncedAt: FieldValue.serverTimestamp(),
-        });
+      await storeIplanSnapshot(mirrorEnv, weddingId, snapshot);
     }
 
-    res.status(200).json({ ok: true, rowCount: rows.length });
+    res.status(200).json({ ok: true, rowCount: rows.length, stale: !stored });
   } catch (err) {
     console.error("iplanExtensionSync error:", err);
     res.status(500).json({ ok: false, error: "שגיאת שרת בסנכרון iPlan." });
@@ -1170,6 +1170,14 @@ exports.commitIplanRsvpUpdates = onCall({ region: REGION }, async (request) => {
     throw new HttpsError("invalid-argument", "נמצא יותר מעדכון אחד לאותו מוזמן.");
   }
 
+  return commitIplanChanges(env, weddingId, cleanChanges, {
+    source: data.source,
+    byUid: uid,
+    applyToGuests: data.applyToGuests !== false,
+  });
+});
+
+async function commitIplanChanges(env, weddingId, cleanChanges, { source, byUid, applyToGuests = true }) {
   const wRef = weddingRef(env, weddingId);
   const batchId = randomUUID();
   const actRef = wRef.collection("activity").doc(batchId);
@@ -1177,14 +1185,14 @@ exports.commitIplanRsvpUpdates = onCall({ region: REGION }, async (request) => {
     id: batchId,
     batchId,
     at: FieldValue.serverTimestamp(),
-    source: String(data.source || "iplan").slice(0, 40),
-    byUid: uid,
+    source: String(source || "iplan").slice(0, 40),
+    byUid,
     updatedCount: cleanChanges.length,
     changes: cleanChanges.slice(0, 300),
   };
 
   // Older open clients persist guest rows separately after recording activity.
-  if (data.applyToGuests === false) {
+  if (!applyToGuests) {
     await actRef.set(activityEntry);
     return { updatedCount: cleanChanges.length, batchId, appliedToGuests: false };
   }
@@ -1250,5 +1258,106 @@ exports.commitIplanRsvpUpdates = onCall({ region: REGION }, async (request) => {
   });
 
   return { updatedCount: cleanChanges.length, batchId };
-});
+}
+
+/*  Every 15 minutes the server downloads the iPlan export with the session the extension shared,
+ *  stores it like an extension upload and applies the safe RSVP updates itself.  */
+exports.iplanServerSync = onSchedule(
+  { region: REGION, schedule: "every 15 minutes", timeZone: "Asia/Jerusalem", timeoutSeconds: 300 },
+  async () => {
+    const sessions = await db.collectionGroup("iplan").get();
+    for (const sessionDoc of sessions.docs) {
+      if (sessionDoc.id !== "serverSession" || sessionDoc.get("expired")) continue;
+      const weddingDoc = sessionDoc.ref.parent.parent;
+      const env = weddingDoc.parent.parent.id;
+      try {
+        await runIplanServerSync(env, weddingDoc.id, sessionDoc);
+      } catch (err) {
+        console.error("iPlan server sync failed:", { env, weddingId: weddingDoc.id, code: err?.code, err });
+      }
+    }
+  }
+);
+
+async function runIplanServerSync(env, weddingId, sessionDoc, { fetchImpl } = {}) {
+  const wRef = weddingRef(env, weddingId);
+  const snapshotRef = wRef.collection("iplan").doc("snapshot");
+  const status = { lastRunAt: FieldValue.serverTimestamp() };
+  try {
+    const { rows: rawRows, refreshedCookie } = await downloadIplanRows({
+      cookie: sessionDoc.get("cookie"),
+      eventId: sessionDoc.get("eventId") || "284821",
+      fetchImpl,
+    });
+    if (refreshedCookie && refreshedCookie !== sessionDoc.get("cookie")) {
+      await sessionDoc.ref.update({ cookie: refreshedCookie, refreshedAt: FieldValue.serverTimestamp() });
+    }
+    const rows = rawRows.map(sanitizeIplanRow).filter(Boolean);
+    const capturedAt = new Date();
+    await storeIplanSnapshot(env, weddingId, {
+      rows,
+      eventId: sessionDoc.get("eventId") || "284821",
+      capturedAt,
+      deviceLabel: "שרת (אוטומטי)",
+      source: "server",
+    });
+    const changes = await planAutoChanges(wRef, rows, capturedAt);
+    let applied = 0;
+    if (changes.length) {
+      try {
+        const result = await commitIplanChanges(env, weddingId, cleanIplanChanges(changes), {
+          source: "iplan-auto",
+          byUid: "server",
+        });
+        applied = result.updatedCount;
+      } catch (err) {
+        //  A device applied the same answers a moment earlier; the next run settles it.
+        if (err?.code !== "aborted") throw err;
+      }
+    }
+    Object.assign(status, { ok: true, error: null, rowCount: rows.length, appliedCount: applied });
+  } catch (err) {
+    const expired = err?.code === "session_expired";
+    if (expired) await sessionDoc.ref.update({ expired: true, expiredAt: FieldValue.serverTimestamp() });
+    Object.assign(status, { ok: false, error: expired ? "session_expired" : "download_failed" });
+    if (!expired) console.error("iPlan server download failed:", err);
+  }
+  await snapshotRef.set({ serverSync: status }, { merge: true });
+  return status;
+}
+
+function cleanIplanChanges(changes) {
+  return changes.map((c) => ({
+    guestId: Number(c.guestId),
+    guestName: String(c.guestName || "").trim().slice(0, 200),
+    fromRsvp: c.fromRsvp,
+    fromAttendingCount: Math.max(0, Math.round(Number(c.fromAttendingCount) || 0)),
+    toRsvp: c.toRsvp,
+    toAttendingCount: c.toRsvp === "confirmed" ? Math.max(1, Math.round(Number(c.toAttendingCount) || 1)) : 0,
+    ...(typeof c.toIplanNotes === "string" ? { toIplanNotes: c.toIplanNotes.slice(0, 500) } : {}),
+  }));
+}
+
+/** Stores an iPlan snapshot unless one read from iPlan later is already there (two sources upload independently). */
+async function storeIplanSnapshot(env, weddingId, { rows, eventId, capturedAt, deviceLabel, source }) {
+  const snapshotRef = weddingRef(env, weddingId).collection("iplan").doc("snapshot");
+  return db.runTransaction(async (tx) => {
+    const current = await tx.get(snapshotRef);
+    const currentCapture = current.exists ? current.get("capturedAt")?.toDate?.() : null;
+    if (currentCapture && currentCapture.getTime() > capturedAt.getTime()) return false;
+    tx.set(snapshotRef, {
+      rows,
+      rowCount: rows.length,
+      eventId,
+      source,
+      capturedAt,
+      deviceLabel,
+      syncedAt: FieldValue.serverTimestamp(),
+    }, { merge: true });
+    return true;
+  });
+}
+
+//  Exposed only to the emulator test, never in a deployment.
+if (process.env.IPLAN_SERVER_SYNC_TEST === "1") module.exports.__test = { runIplanServerSync };
 

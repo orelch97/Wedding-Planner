@@ -25,7 +25,9 @@
     "test:iplan": "node scripts/iplan-test.mjs",
     "test:realtime": "node scripts/realtime-merge-test.mjs",
     "test:fields": "node scripts/guest-fields-test.mjs",
-    "test:pending": "node scripts/pending-sync-test.mjs"
+    "test:pending": "node scripts/pending-sync-test.mjs",
+    "test:shared": "node scripts/sync-functions-shared.mjs --check",
+    "test:iplan-server": "firebase emulators:exec --project demo-wedding-planner-e2e --only firestore,functions \"node scripts/iplan-endpoint-test.mjs && node scripts/iplan-server-sync-test.mjs\""
   },
   "engines": {
     "node": ">=22"

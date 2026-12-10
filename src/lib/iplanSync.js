@@ -897,6 +897,35 @@ export function applyIplanUpdates(guests, approvedUpdates) {
   return { nextGuests, changes };
 }
 
+//  iPlan data older than this is never applied automatically; it waits for manual review.
+export const IPLAN_AUTO_MAX_AGE_MS = 72 * 60 * 60 * 1000;
+
+/**
+ * Picks the iPlan updates that are safe to apply without asking, shared by the app and the server.
+ * A status typed by hand stays for manual review, and data read from iPlan before the guest's last
+ * iPlan change (or older than three days) is never applied on its own.
+ */
+export function selectAutoIplanChanges({ guests = [], rows = [], activity = [], capturedAt, now = Date.now() }) {
+  const captured = Date.parse(capturedAt || "");
+  if (!Number.isFinite(captured) || now - captured > IPLAN_AUTO_MAX_AGE_MS || !rows.length) return [];
+  const iplanManagedRsvp = buildIplanManagedRsvpMap(activity);
+  const lastIplanChangeAt = new Map();
+  for (const batch of activity || []) {
+    const at = Date.parse(batch?.at || "") || 0;
+    for (const change of batch?.changes || []) {
+      const id = Number(change?.guestId);
+      if (at > (lastIplanChangeAt.get(id) || 0)) lastIplanChangeAt.set(id, at);
+    }
+  }
+  const { updates } = reconcileIplan({ guests, rows, iplanManagedRsvp });
+  const safe = updates.filter((update) => {
+    const id = Number(update.guestId);
+    const fromIplanOrPending = update.fromRsvp === "pending" || iplanManagedRsvp.get(id) === update.fromRsvp;
+    return fromIplanOrPending && captured > (lastIplanChangeAt.get(id) || 0);
+  });
+  return applyIplanUpdates(guests, safe).changes;
+}
+
 /**
  * מפענח קובץ ייצוא של iPlan (תומך ב-.xls בינארי ישן מ-iPlan, .xlsx ו-.csv)
  * ומחזיר את השורות המנורמלות של iPlan.

@@ -13,13 +13,25 @@ function renderState(lastSyncState) {
   }
   if (lastSyncState.ok) {
     const timeStr = lastSyncState.syncedAt
-      ? new Date(lastSyncState.syncedAt).toLocaleTimeString("he-IL", {
+      ? new Date(lastSyncState.syncedAt).toLocaleString("he-IL", {
+          day: "numeric",
+          month: "numeric",
           hour: "2-digit",
           minute: "2-digit",
         })
       : "";
-    statusBox.className = "status-box ok";
-    statusBox.textContent = `סונכרן בהצלחה ✓ (${lastSyncState.rowCount || 0} הזמנות ב-${timeStr})`;
+    if (lastSyncState.uploadedToCloud) {
+      statusBox.className = "status-box ok";
+      statusBox.textContent = `נשמר במערכת החתונה ✓ (${lastSyncState.rowCount || 0} הזמנות, ${timeStr})`;
+    } else {
+      statusBox.className = "status-box err";
+      statusBox.textContent = lastSyncState.cloudError
+        ? `נקרא מ-iPlan אבל לא נשמר במערכת: ${lastSyncState.cloudError}`
+        : "עדיין לא נשמר במערכת. פתחו את iPlan ולחצו על הכפתור למטה.";
+    }
+    if (lastSyncState.needsIplanTab) {
+      statusBox.textContent += " — כדי לקרוא נתונים חדשים צריך לשונית iPlan פתוחה.";
+    }
   } else {
     statusBox.className = "status-box err";
     statusBox.textContent = lastSyncState.error || "הסנכרון נכשל";

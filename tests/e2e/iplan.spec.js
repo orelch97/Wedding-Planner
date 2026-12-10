@@ -24,6 +24,8 @@ async function signUpIplanOwner(page, label, email = iplanTestIdentity.email) {
   );
   if (!resetResponse.ok) throw new Error("Could not reset demo Auth emulator accounts.");
   await signUp(page, { ...iplanTestIdentity, email, id: label }, { readyTimeout: 60_000 });
+  // These tests drive the manual review; automatic updates have their own test below.
+  await page.evaluate(() => localStorage.setItem("wp:v1:iplan-auto-apply", "false"));
 }
 
 test.beforeEach(async ({ page }) => {
@@ -826,6 +828,69 @@ test("ActivityBell collapses large update batches by default, expands on click, 
   // לחיצה על "נקה הכל" מסתירה את כל ההתראות ומציגה מצב ריק נקי
   await popover.getByTestId("activity-clear-all-btn").click();
   await expect(popover).toContainText("אין התראות חדשות על עדכוני אישורי הגעה.");
+});
+
+test("fresh iPlan answers are applied automatically with a notice; manual and old data wait for review", async ({ page }, testInfo) => {
+  test.setTimeout(150_000);
+  await signUpIplanOwner(page, "iplan-auto-apply");
+  await page.evaluate(() => localStorage.removeItem("wp:v1:iplan-auto-apply"));
+  await navigateTo(page, "guests");
+  await page.evaluate(async () => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    await store.cloudSeed(wedding.id, {
+      guests: [
+        { id: 1201, name: "אוטומטי מגיע", phone: "050-120-1201", seats: 2, rsvp: "pending", attendingCount: null, mention: "לא לגעת" },
+        { id: 1202, name: "סירב ידנית", phone: "050-120-1202", seats: 1, rsvp: "declined", attendingCount: 0 },
+        { id: 1203, name: "אוטומטי מתלבט", phone: "050-120-1203", seats: 1, rsvp: "pending", attendingCount: null },
+      ],
+    });
+  });
+  await expect(page.getByText("3 רשומות ברשימה")).toBeVisible({ timeout: 30_000 });
+
+  await page.evaluate(() => window.postMessage({
+    type: "WEDDING_PLANNER_IPLAN_ROWS",
+    syncedAt: new Date().toISOString(),
+    rows: [
+      { name: "אוטומטי מגיע", phone: "0501201201", invited: 2, rsvp: "confirmed", attendingCount: 2, hasResponse: true },
+      { name: "סירב ידנית", phone: "0501201202", invited: 1, rsvp: "confirmed", attendingCount: 1, hasResponse: true },
+      { name: "אוטומטי מתלבט", phone: "0501201203", invited: 1, rsvp: "maybe", attendingCount: 0, hasResponse: true, rawStatus: "considering" },
+    ],
+  }, "*"));
+
+  await expect(page.getByText(/עודכנו אוטומטית מ-iPlan 2 אישורי הגעה/)).toBeVisible({ timeout: 20_000 });
+  const cloudGuests = () => page.evaluate(async () => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    const data = await store.cloudFetchAll(wedding.id, { scopes: ["guests"] });
+    return Object.fromEntries(data.guests.map((g) => [g.id, { rsvp: g.rsvp, attendingCount: g.attendingCount, mention: g.mention }]));
+  });
+  await expect.poll(cloudGuests, { timeout: 30_000 }).toMatchObject({
+    1201: { rsvp: "confirmed", attendingCount: 2, mention: "לא לגעת" },
+    1202: { rsvp: "declined" },
+    1203: { rsvp: "maybe" },
+  });
+
+  // iPlan data older than three days is never applied on its own.
+  await page.evaluate(() => window.postMessage({
+    type: "WEDDING_PLANNER_IPLAN_ROWS",
+    syncedAt: new Date(Date.now() - 4 * 24 * 3_600_000).toISOString(),
+    rows: [{ name: "אוטומטי מתלבט", phone: "0501201203", invited: 1, rsvp: "declined", attendingCount: 0, hasResponse: true }],
+  }, "*"));
+  await page.waitForTimeout(4000);
+  expect((await cloudGuests())[1203].rsvp).toBe("maybe");
+
+  if (testInfo.project.name === "chromium-mobile") return;
+  const bell = page.getByTestId("activity-bell-btn");
+  await expect(page.getByTestId("activity-bell-badge")).toBeVisible();
+  await bell.click();
+  const popover = page.getByTestId("activity-bell-popover");
+  await expect(popover).toContainText("עודכנו אוטומטית 2 רשומות");
+  await expect(page.getByTestId("iplan-freshness")).toContainText("הנתונים מ-iPlan נקראו לאחרונה");
+  await page.getByTestId("activity-open-iplan-btn").click();
+  const modal = page.getByTestId("iplan-sync-modal");
+  await expect(modal.getByTestId("iplan-update-row-1202")).toBeVisible();
+  await expect(modal.getByTestId("iplan-auto-apply-toggle")).toBeChecked();
 });
 
 test("iPlan RSVP approval supports attendingCount greater than seats (e.g. 2 seats -> 4 confirmed) end-to-end", async ({ page }, testInfo) => {

@@ -83,6 +83,8 @@ export function IplanSyncModal({
   iplanManagedRsvp = null,
   weddingId = null,
   isOwner = false,
+  autoApply = null,
+  onAutoApplyChange = null,
   onIssueToken = null,
   onCommitUpdates = null,
   onNotify = null,
@@ -478,6 +480,22 @@ export function IplanSyncModal({
               מעדכן את <strong>סטטוס ההגעה ומספר המגיעים בלבד</strong> — שאר פרטי המוזמן לא ישתנו.
             </span>
           </div>
+
+          {typeof onAutoApplyChange === "function" && (
+            <label className="flex min-h-11 cursor-pointer items-start gap-2.5 rounded-2xl bg-sage-50/70 p-3 text-xs text-slate-700 ring-1 ring-sage-200">
+              <input
+                type="checkbox"
+                data-testid="iplan-auto-apply-toggle"
+                checked={Boolean(autoApply)}
+                onChange={(e) => onAutoApplyChange(e.target.checked)}
+                className="mt-0.5 h-5 w-5 shrink-0 cursor-pointer accent-sage-500"
+              />
+              <span>
+                <strong className="block text-slate-800">עדכון אוטומטי מ-iPlan</strong>
+                תשובות חדשות מתעדכנות לבד ומופיעות בפעמון. סטטוס שהוזן ידנית במערכת נשאר לאישור כאן.
+              </span>
+            </label>
+          )}
 
           {/* Data source & manual file upload bar — Mobile-First stacked layout */}
           <div className="flex flex-col gap-3 rounded-2xl bg-slate-50 p-3.5 ring-1 ring-slate-200/80 sm:flex-row sm:items-center sm:justify-between">
@@ -920,6 +938,9 @@ export function ActivityBell({
   weddingId = "local",
   pendingIplanCount = 0,
   onOpenIplanModal,
+  snapshotCapturedAt = null,
+  snapshotDevice = "",
+  serverSync = null,
 }) {
   const [open, setOpen] = useState(false);
   const [expandedBatchIds, setExpandedBatchIds] = useState(() => new Set());
@@ -996,7 +1017,7 @@ export function ActivityBell({
   const unreadActivityCount = useMemo(() => {
     return visibleActivity.filter((item) => {
       // פעולה שהמשתמש הנוכחי עצמו ביצע הרגע כבר מוכרת לו ואינה התראה חדשה שלא נקראה
-      if (userId && item.byUid && item.byUid === userId) return false;
+      if (userId && item.byUid && item.byUid === userId && item.source !== "iplan-auto") return false;
       const t = new Date(item.at).getTime();
       return Number.isFinite(t) && t > lastSeenAt;
     }).length;
@@ -1100,6 +1121,37 @@ export function ActivityBell({
             </div>
           </div>
 
+          {(() => {
+            const at = Date.parse(snapshotCapturedAt || "");
+            if (!Number.isFinite(at)) return null;
+            const hours = (mountNow - at) / 3_600_000;
+            const stale = hours > 24;
+            const when = new Date(at).toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" });
+            return (
+              <p
+                data-testid="iplan-freshness"
+                className={`border-b px-3.5 py-2 text-[11px] font-semibold ${stale ? "border-amber-200 bg-amber-50 text-amber-800" : "border-sage-200 bg-sage-50 text-sage-700"}`}
+              >
+                {stale ? "⚠ " : "✓ "}הנתונים מ-iPlan נקראו לאחרונה ב-<span dir="ltr">{when}</span>
+                {snapshotDevice ? ` (${snapshotDevice})` : ""}
+                {stale ? " — פתחו את iPlan במחשב עם התוסף כדי לעדכן" : ""}
+              </p>
+            );
+          })()}
+
+          {serverSync && (
+            <p
+              data-testid="iplan-server-sync"
+              className={`border-b px-3.5 py-2 text-[11px] font-semibold ${serverSync.ok ? "border-sage-200 bg-sage-50/60 text-sage-700" : "border-amber-200 bg-amber-50 text-amber-800"}`}
+            >
+              {serverSync.ok
+                ? "✓ סנכרון אוטומטי מהשרת פעיל — גם כשהמחשב כבוי"
+                : serverSync.error === "session_expired"
+                  ? "⚠ החיבור של השרת ל-iPlan הסתיים — פתחו את iPlan פעם אחת במחשב עם התוסף כדי לחדש אותו"
+                  : "⚠ השרת לא הצליח לקרוא מ-iPlan בבדיקה האחרונה. הוא ינסה שוב בעוד רבע שעה."}
+            </p>
+          )}
+
           {onOpenIplanModal && (
             <div className="border-b border-gold-200 bg-gold-50/80 px-3.5 py-2.5">
               <button
@@ -1152,7 +1204,7 @@ export function ActivityBell({
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-xs font-bold text-slate-800">
-                            עודכנו {count} רשומות
+                            {batch.source === "iplan-auto" ? `עודכנו אוטומטית ${count} רשומות` : `עודכנו ${count} רשומות`}
                           </span>
                           <span className="text-[11px] text-slate-400" dir="ltr">
                             {batch.at

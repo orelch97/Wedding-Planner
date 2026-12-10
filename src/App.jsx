@@ -162,7 +162,7 @@ import ChecklistTemplateDialog from "./components/ChecklistTemplateDialog.jsx";
 import { computePending, isPendingEmpty, mergeRow, reapplyPending } from "./lib/pendingSync.js";
 import ModalHeader, { ModalFooter, MODAL_PANEL } from "./components/ModalHeader.jsx";
 import { IplanSyncModal, ActivityBell } from "./components/IplanSyncModal.jsx";
-import { buildIplanManagedRsvpMap, mergeIplanRows, reconcileIplan, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
+import { buildIplanManagedRsvpMap, mergeIplanRows, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
 import { rebaseOnLatest } from "./lib/realtimeMerge.js";
 import { isAdminEmail } from "./lib/adminConfig.js";
 import { findDuplicatePhones, describeDuplicates, phoneDigits } from "./lib/guestDuplicates.js";
@@ -9365,6 +9365,15 @@ function VendorPortal({ vendors, setVendors, weddingName = "", coupleTitle = "" 
 const STORAGE_ROOT = "wp:v1:";
 //  מנהלת האירוע ושותפים אחרים בכוונה מחוץ לרשימה.
 const IPLAN_BELL_EMAILS = new Set(["orelch97@gmail.com", "meitar1703@gmail.com"]);
+const IPLAN_AUTO_SOURCE = "iplan-auto";
+const IPLAN_AUTO_STORAGE_KEY = "wp:v1:iplan-auto-apply";
+function readIplanAutoApply() {
+  try {
+    return localStorage.getItem(IPLAN_AUTO_STORAGE_KEY) !== "false";
+  } catch {
+    return true;
+  }
+}
 
 /* Storage namespacing
  * -------------------------------------------------------------------------
@@ -10958,11 +10967,12 @@ function WeddingApp({
       setIplanSnapshot((prev) => {
         const prevRows = Array.isArray(prev?.rows) ? prev.rows : [];
         if (!prevRows.length || !snap.rows.length) {
-          return snap.rows.length ? { ...snap, rowCount: snap.rows.length } : prev;
+          if (snap.rows.length) return { ...snap, rowCount: snap.rows.length };
+          return prev ? { ...prev, serverSync: snap.serverSync } : prev;
         }
-        // הנתון העדכני יותר (לפי זמן הסנכרון) גובר — כך גם איפוס ב-iPlan מגיע למערכת
-        const prevTime = new Date(prev?.syncedAt || 0).getTime() || 0;
-        const snapTime = new Date(snap.syncedAt || 0).getTime() || 0;
+        // הנתון שנקרא מ-iPlan מאוחר יותר גובר — כך גם איפוס ב-iPlan מגיע למערכת
+        const prevTime = new Date(prev?.capturedAt || prev?.syncedAt || 0).getTime() || 0;
+        const snapTime = new Date(snap.capturedAt || snap.syncedAt || 0).getTime() || 0;
         const snapIsNewer = snapTime >= prevTime;
         const nextRows = snapIsNewer
           ? mergeIplanRows(prevRows, snap.rows)
@@ -10970,6 +10980,8 @@ function WeddingApp({
         return {
           ...snap,
           syncedAt: snapIsNewer ? snap.syncedAt : prev.syncedAt,
+          capturedAt: snapIsNewer ? snap.capturedAt || snap.syncedAt : prev.capturedAt || prev.syncedAt,
+          deviceLabel: snapIsNewer ? snap.deviceLabel : prev.deviceLabel,
           rows: nextRows,
           rowCount: nextRows.length,
         };
@@ -11016,11 +11028,15 @@ function WeddingApp({
           // נתונים חיים מהתוסף הם תמיד העדכניים ביותר — הם גוברים (כולל איפוס ל"טרם השיבו")
           const mergedRows =
             prevRows.length > 0 ? mergeIplanRows(prevRows, incomingRows) : incomingRows;
+          const capturedAt = event.data.syncedAt || new Date().toISOString();
           return {
             rows: mergedRows,
             rowCount: mergedRows.length,
             source: "extension",
-            syncedAt: event.data.syncedAt || new Date().toISOString(),
+            syncedAt: capturedAt,
+            capturedAt,
+            deviceLabel: "המחשב הזה",
+            serverSync: prev?.serverSync ?? null,
           };
         });
       }
@@ -11071,7 +11087,8 @@ function WeddingApp({
         if (result?.updatedCount !== changes.length) {
           throw new Error("The server did not commit every approved iPlan update.");
         }
-        markSelfSeen();
+        //  Automatic updates stay unread so the bell tells the user what changed without them.
+        if (source !== IPLAN_AUTO_SOURCE) markSelfSeen();
         return { ...result, persistedToCloud: true };
       }
       const nowIso = new Date().toISOString();
@@ -11619,6 +11636,75 @@ function WeddingApp({
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vendors, syncRetry]);
+
+  /*  Fresh iPlan answers are applied automatically. Statuses typed by hand in the app are left for
+   *  manual review, and an iPlan "unanswered" only resets a status iPlan itself set earlier.  */
+  const iplanAutoAttemptsRef = useRef(new Set());
+  const [iplanAutoApply, setIplanAutoApplyState] = useState(() => readIplanAutoApply());
+  const setIplanAutoApply = useCallback((value) => {
+    try {
+      localStorage.setItem(IPLAN_AUTO_STORAGE_KEY, value ? "true" : "false");
+    } catch {
+      /* the switch still applies for this session */
+    }
+    setIplanAutoApplyState(Boolean(value));
+  }, []);
+  useEffect(() => {
+    if (!iplanAutoApply || !readIplanAutoApply()) return undefined;
+    if (!cloudEnabled || !cloudReady || !canEdit || !mayGuests || !canViewIplanBell) return undefined;
+    const rows = iplanSnapshot?.rows;
+    if (!rows?.length) return undefined;
+    const capturedAtIso = iplanSnapshot.capturedAt || iplanSnapshot.syncedAt || "";
+    const changes = selectAutoIplanChanges({ guests, rows, activity: iplanActivity, capturedAt: capturedAtIso });
+    if (!changes.length) return undefined;
+    const attemptKey = `${capturedAtIso}:${JSON.stringify(changes.map((c) => [c.guestId, c.toRsvp, c.toAttendingCount, c.toIplanNotes ?? null]))}`;
+    if (iplanAutoAttemptsRef.current.has(attemptKey)) return undefined;
+
+    const timer = setTimeout(async () => {
+      iplanAutoAttemptsRef.current.add(attemptKey);
+      try {
+        await handleCommitIplanUpdates(changes, IPLAN_AUTO_SOURCE);
+        const names = changes.slice(0, 3).map((c) => c.guestName).filter(Boolean).join(", ");
+        notify(
+          `עודכנו אוטומטית מ-iPlan ${changes.length === 1 ? "אישור הגעה אחד" : `${changes.length} אישורי הגעה`}${names ? `: ${names}${changes.length > 3 ? " ועוד" : ""}` : ""}`,
+          { tone: "success", duration: 10_000 }
+        );
+      } catch (err) {
+        //  Another device usually applied the same answers a moment earlier; the next snapshot settles it.
+        console.warn("Automatic iPlan update skipped:", err?.code || err);
+      }
+    }, 1500);
+    return () => clearTimeout(timer);
+  }, [iplanAutoApply, cloudEnabled, cloudReady, canEdit, mayGuests, canViewIplanBell, iplanSnapshot, iplanActivity, guests, handleCommitIplanUpdates]);
+
+  //  Updates applied by the server or another device are announced once per device, on any screen size.
+  useEffect(() => {
+    if (!cloudEnabled || !mayGuests || !session?.user?.id) return;
+    const noticeKey = `${storagePrefix}iplanAutoNoticeAt`;
+    let lastNotice = 0;
+    try {
+      lastNotice = Number(localStorage.getItem(noticeKey)) || 0;
+    } catch {
+      /* storage blocked: announce nothing rather than repeat */
+    }
+    const remoteAuto = (iplanActivity || []).filter(
+      (batch) => batch?.source === IPLAN_AUTO_SOURCE && batch.byUid !== session.user.id
+    );
+    const newest = remoteAuto.reduce((max, batch) => Math.max(max, Date.parse(batch.at) || 0), 0);
+    try {
+      localStorage.setItem(noticeKey, String(Math.max(newest, lastNotice || Date.now())));
+    } catch {
+      /* ignore */
+    }
+    if (!lastNotice || !newest) return;
+    const fresh = remoteAuto.filter((batch) => (Date.parse(batch.at) || 0) > lastNotice);
+    const count = fresh.reduce((sum, batch) => sum + (Number(batch.updatedCount) || 0), 0);
+    if (!count) return;
+    notify(
+      `עודכנו אוטומטית מ-iPlan ${count === 1 ? "אישור הגעה אחד" : `${count} אישורי הגעה`} מאז הכניסה האחרונה`,
+      { tone: "success", duration: 10_000 }
+    );
+  }, [cloudEnabled, mayGuests, session?.user?.id, storagePrefix, iplanActivity]);
 
   /* Realtime snapshots update clean records while preserving local drafts. */
   useEffect(() => {
@@ -12323,6 +12409,8 @@ function WeddingApp({
         iplanManagedRsvp={iplanManagedRsvp}
         weddingId={cloudEnabled ? weddingId : null}
         isOwner={isOwner}
+        autoApply={iplanAutoApply}
+        onAutoApplyChange={canEdit && canViewIplanBell ? setIplanAutoApply : null}
         onIssueToken={cloudEnabled && isOwner ? issueIplanSyncToken : null}
         onCommitUpdates={handleCommitIplanUpdates}
         onNotify={notify}
@@ -12429,6 +12517,9 @@ function WeddingApp({
                   weddingId={weddingId || "local"}
                   pendingIplanCount={canEdit ? pendingIplanCount : 0}
                   onOpenIplanModal={canEdit ? () => setIplanModalOpen(true) : null}
+                  snapshotCapturedAt={iplanSnapshot?.capturedAt || iplanSnapshot?.syncedAt || null}
+                  snapshotDevice={iplanSnapshot?.deviceLabel || ""}
+                  serverSync={iplanSnapshot?.serverSync || null}
                 />
               </div>
             )}

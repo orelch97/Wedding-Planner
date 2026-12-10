@@ -20,14 +20,7 @@ async function getConfig() {
 }
 
 async function getInitialBaselineRows() {
-  try {
-    const mod = await import("./initial-rows.js");
-    if (mod && Array.isArray(mod.INITIAL_ROWS)) {
-      return mod.INITIAL_ROWS;
-    }
-  } catch {
-    // initial-rows.js הוא אופציונלי
-  }
+  //  The bundled October list made new installs upload stale statuses; fresh iPlan exports are the only baseline now.
   return [];
 }
 
@@ -277,11 +270,35 @@ async function ensureSeededRows() {
   return current;
 }
 
-async function uploadRowsToCloud(rows, source = "extension") {
-  const config = await getConfig();
-  if (!config.endpointUrl || !config.weddingId || !config.token || !rows.length) {
-    return { uploaded: false };
+async function getDeviceLabel() {
+  const stored = await chrome.storage.local.get("deviceLabel");
+  if (stored.deviceLabel) return stored.deviceLabel;
+  const label = `מחשב ${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
+  await chrome.storage.local.set({ deviceLabel: label });
+  return label;
+}
+
+function cloudErrorMessage(status, serverError) {
+  if (status === 403) return "מפתח הסנכרון אינו תקף — יש להפיק מפתח חדש מהמערכת";
+  if (status === 400) return serverError || "חסרים פרטי חיבור בתוסף";
+  return serverError || `שגיאת שרת (${status})`;
+}
+
+async function readIplanSession() {
+  try {
+    const cookie = await chrome.cookies.get({ url: "https://app.iplan.co.il/", name: "_production_iplan_app_session" });
+    return cookie?.value || "";
+  } catch {
+    return "";
   }
+}
+
+async function uploadRowsToCloud(rows, source = "extension", capturedAt = new Date().toISOString()) {
+  const config = await getConfig();
+  if (!config.endpointUrl || !config.weddingId || !config.token) {
+    throw new Error("חסר מפתח סנכרון בתוסף — יש להפיק מפתח מהמערכת");
+  }
+  if (!rows.length) return { uploaded: false };
 
   const cloudRes = await fetch(config.endpointUrl, {
     method: "POST",
@@ -292,14 +309,18 @@ async function uploadRowsToCloud(rows, source = "extension") {
       token: config.token,
       eventId: config.eventId || "284821",
       source,
+      capturedAt,
+      deviceLabel: await getDeviceLabel(),
+      //  Lets the wedding server keep reading iPlan every 15 minutes while this computer is off.
+      iplanSession: await readIplanSession(),
       rows,
     }),
   });
   const cloudJson = await cloudRes.json().catch(() => ({}));
   if (!cloudRes.ok || !cloudJson.ok) {
-    throw new Error(cloudJson.error || `שגיאת שרת (${cloudRes.status})`);
+    throw new Error(cloudErrorMessage(cloudRes.status, cloudJson.error));
   }
-  return { uploaded: true, rowCount: cloudJson.rowCount };
+  return { uploaded: true, stale: Boolean(cloudJson.stale), rowCount: cloudJson.rowCount };
 }
 
 async function ingestFromPage({ exportBase64, domRows = [], filterActive = false, source = "iplan-visit" }) {
@@ -336,11 +357,15 @@ async function ingestFromPage({ exportBase64, domRows = [], filterActive = false
 
     const syncedAt = new Date().toISOString();
     let uploaded = false;
+    let staleInCloud = false;
+    let cloudError = null;
     try {
-      const cloudRes = await uploadRowsToCloud(merged, source);
+      const cloudRes = await uploadRowsToCloud(merged, source, syncedAt);
       uploaded = cloudRes.uploaded;
+      staleInCloud = Boolean(cloudRes.stale);
     } catch (cloudErr) {
-      console.warn("Cloud upload warning:", cloudErr);
+      cloudError = cloudErr?.message || "השמירה במערכת נכשלה";
+      console.warn("Cloud upload failed:", cloudErr);
     }
 
     const state = {
@@ -349,6 +374,8 @@ async function ingestFromPage({ exportBase64, domRows = [], filterActive = false
       exportedCount: exportRows.length || domRows.length,
       syncedAt,
       uploadedToCloud: uploaded,
+      staleInCloud,
+      cloudError,
       error: null,
     };
 
@@ -407,28 +434,19 @@ async function performSync({ force = false, source = "auto" } = {}) {
     // ignore tabs query errors
   }
 
-  // 2. גיבוי: שימוש בנתונים השמורים והמוזרעים בתוסף
+  // 2. בלי לשונית iPlan פתוחה אין נתונים חדשים. מחזירים את מה ששמור בלי להעלות שוב:
+  //    העלאה חוזרת של רשימה ישנה הייתה דורסת נתונים עדכניים יותר ממחשב אחר.
   const rows = await ensureSeededRows();
   if (rows.length > 0) {
-    const syncedAt = new Date().toISOString();
-    let uploaded = false;
-    if (force) {
-      try {
-        const res = await uploadRowsToCloud(rows, source);
-        uploaded = res.uploaded;
-      } catch {
-        // ignore
-      }
-    }
-    const state = {
+    const stored = await chrome.storage.local.get("lastSyncState");
+    const previous = stored.lastSyncState || {};
+    return {
+      ...previous,
       ok: true,
       rowCount: rows.length,
-      syncedAt,
-      uploadedToCloud: uploaded,
-      error: null,
+      needsIplanTab: true,
+      rows,
     };
-    await chrome.storage.local.set({ lastSyncState: state, lastSyncedRows: rows });
-    return { ...state, rows };
   }
 
   return {

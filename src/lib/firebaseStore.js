@@ -1060,6 +1060,19 @@ export async function fetchIplanSnapshot(weddingId) {
     eventId: data.eventId || "284821",
     source: data.source || "extension",
     syncedAt: toIso(data.syncedAt),
+    capturedAt: toIso(data.capturedAt) || toIso(data.syncedAt),
+    deviceLabel: data.deviceLabel || "",
+    serverSync: readServerSync(data.serverSync),
+  };
+}
+
+function readServerSync(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    lastRunAt: toIso(raw.lastRunAt),
+    ok: raw.ok === true,
+    error: raw.error || null,
+    appliedCount: Number(raw.appliedCount) || 0,
   };
 }
 
@@ -1080,6 +1093,9 @@ export function subscribeIplanSnapshot(weddingId, onChange, onError) {
         eventId: data.eventId || "284821",
         source: data.source || "extension",
         syncedAt: toIso(data.syncedAt),
+        capturedAt: toIso(data.capturedAt) || toIso(data.syncedAt),
+        deviceLabel: data.deviceLabel || "",
+        serverSync: readServerSync(data.serverSync),
       });
     },
     (err) => {

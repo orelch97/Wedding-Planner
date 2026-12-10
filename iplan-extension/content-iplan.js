@@ -354,8 +354,16 @@
       });
 
       if (res && res.ok) {
-        badge.style.background = "#059669";
-        badge.textContent = `סונכרן עם מערכת החתונה ✓ (${res.rowCount || 538} הזמנות)`;
+        const count = res.rowCount || 0;
+        if (res.uploadedToCloud) {
+          badge.style.background = "#059669";
+          badge.textContent = res.staleInCloud
+            ? `המערכת כבר מעודכנת ממחשב אחר ✓ (${count} הזמנות)`
+            : `נשמר במערכת החתונה ✓ (${count} הזמנות)`;
+        } else {
+          badge.style.background = "#b91c1c";
+          badge.textContent = `לא נשמר במערכת: ${res.cloudError || "השמירה נכשלה"} (לחצו לנסות שוב)`;
+        }
       }
     } catch {
       // אם הקשר התוסף התיישן (בעקבות רענון התוסף), מתנתקים בשקט בלי להציג שגיאה אדומה

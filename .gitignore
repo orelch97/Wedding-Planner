@@ -34,6 +34,9 @@ migration/
 # קבצי עבודה זמניים של בדיקות ידניות (קוקיז, פלטי סקריפטים, קבצי דוגמה)
 tmp/
 
+# העתקי תשובות להתייעצות חיצונית — נשמרים במחשב בלבד
+docs/consultations/
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json

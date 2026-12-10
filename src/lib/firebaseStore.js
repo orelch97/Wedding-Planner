@@ -363,6 +363,16 @@ export async function cloudSyncDataset(
   const normalizeId = (id) => key === "vendors" ? String(id) : Number(id);
   const currentIds = new Set(rows.map((row) => normalizeId(row.id)));
   const removedIds = [...prevIds].filter((id) => !currentIds.has(normalizeId(id)));
+  //  One conflicting record must not block every other edit in the dataset from being saved.
+  const conflicts = [];
+  const runGuarded = async (write) => {
+    try {
+      await write();
+    } catch (error) {
+      if (error?.code !== "sync_conflict") throw error;
+      conflicts.push(error);
+    }
+  };
 
   for (const row of rows) {
     const data = cfg.toDoc(row);
@@ -374,9 +384,14 @@ export async function cloudSyncDataset(
     if (!localChanges.length) continue;
 
     const recordRef = doc(weddingCol(weddingId, cfg.col), String(data.id));
+    await runGuarded(async () => {
     const revision = await runTransaction(db, async (transaction) => {
       const snapshot = await transaction.get(recordRef);
       const remote = snapshot.exists() ? snapshot.data() : null;
+      //  Already saved (e.g. a previous write landed before the app closed): adopt it, nothing to write.
+      if (remote && !remote.deletedAt && JSON.stringify(cfg.toDoc(cfg.fromDoc(remote))) === JSON.stringify(data)) {
+        return Number(remote.revision) || 0;
+      }
       if (!remote && base && !allowRestore) {
         throw Object.assign(new Error(`Record ${key}/${data.id} was removed remotely.`), { code: "sync_conflict" });
       }
@@ -408,11 +423,13 @@ export async function cloudSyncDataset(
       return nextVersion;
     });
     baseline.set(data.id, { ...row, _version: revision });
+    });
   }
 
   for (const id of removedIds) {
     const base = baseline.get(normalizeId(id));
     const recordRef = doc(weddingCol(weddingId, cfg.col), String(id));
+    await runGuarded(async () => {
     await runTransaction(db, async (transaction) => {
       const snapshot = await transaction.get(recordRef);
       if ((!snapshot.exists() || snapshot.get("deletedAt")) && !allowRestore) return;
@@ -428,8 +445,12 @@ export async function cloudSyncDataset(
       }, { merge: true });
     });
     baseline.delete(normalizeId(id));
+    });
   }
 
+  if (conflicts.length) {
+    throw Object.assign(conflicts[0], { conflictCount: conflicts.length });
+  }
   return currentIds;
 }
 

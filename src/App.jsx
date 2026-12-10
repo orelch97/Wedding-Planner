@@ -1,5 +1,5 @@
 import { Component, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, memo, createContext, useContext } from "react";
-import { createPortal } from "react-dom";
+import { createPortal, flushSync } from "react-dom";
 import {
   LayoutDashboard,
   Users,
@@ -159,6 +159,7 @@ import {
 import AdminDashboard from "./components/AdminDashboard.jsx";
 import ChecklistOptionsManager from "./components/ChecklistOptionsManager.jsx";
 import ChecklistTemplateDialog from "./components/ChecklistTemplateDialog.jsx";
+import { computePending, isPendingEmpty, mergeRow, reapplyPending } from "./lib/pendingSync.js";
 import ModalHeader, { ModalFooter, MODAL_PANEL } from "./components/ModalHeader.jsx";
 import { IplanSyncModal, ActivityBell } from "./components/IplanSyncModal.jsx";
 import { buildIplanManagedRsvpMap, mergeIplanRows, reconcileIplan, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
@@ -2813,7 +2814,6 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     Number(fieldOn.glatt && filters.onlyGlatt) +
     Number(fieldOn.drinkers && filters.onlyDrinkers) +
     Number(filters.onlyUnassigned) +
-    Number(filters.onlyDuplicatePhones) +
     activeFieldFilters.length;
 
   useEffect(() => {
@@ -4063,6 +4063,24 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                 <Phone size={15} /> חסר נייד ({missingPhoneIds.size})
               </button>
             )}
+            {(duplicatePhoneNotes.size > 0 || filters.onlyDuplicatePhones) && (
+              <button
+                type="button"
+                onClick={() =>
+                  setFilters({ ...filters, onlyDuplicatePhones: !filters.onlyDuplicatePhones })
+                }
+                aria-pressed={filters.onlyDuplicatePhones}
+                title="רשומות שמספר הנייד שלהן מופיע ביותר מרשומה אחת"
+                className={
+                  "filter-chip " +
+                  (filters.onlyDuplicatePhones
+                    ? "border-amber-600 bg-amber-500 text-slate-950 hover:bg-amber-600"
+                    : "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100")
+                }
+              >
+                <AlertTriangle size={15} /> נייד כפול ({duplicatePhoneNotes.size})
+              </button>
+            )}
             {(filters.search ||
               filters.category !== "all" ||
               filters.rsvp !== "all" ||
@@ -4193,24 +4211,6 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                     </button>
                   );
                 })}
-                {(duplicatePhoneNotes.size > 0 || filters.onlyDuplicatePhones) && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setFilters({ ...filters, onlyDuplicatePhones: !filters.onlyDuplicatePhones })
-                    }
-                    aria-pressed={filters.onlyDuplicatePhones}
-                    title="רשומות שמספר הנייד שלהן מופיע ביותר מרשומה אחת"
-                    className={
-                      "filter-chip " +
-                      (filters.onlyDuplicatePhones
-                        ? "border-amber-600 bg-amber-500 text-slate-950 hover:bg-amber-600"
-                        : "border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100")
-                    }
-                  >
-                    <AlertTriangle size={15} /> נייד כפול ({duplicatePhoneNotes.size})
-                  </button>
-                )}
               </div>
               <div className="mt-4 flex justify-end border-t border-slate-100 pt-3">
                 <button
@@ -10898,7 +10898,8 @@ function WeddingApp({
     checklist: new Map(),
   });
   const restoreIntentRef = useRef(new Set());
-  useEffect(() => {
+  //  Layout effect: a flush on page hide must see rows committed by the blur that preceded it.
+  useLayoutEffect(() => {
     datasetStateRef.current = { guests, tables, vendors, budget, checklist };
   }, [guests, tables, vendors, budget, checklist]);
   const [budgetGoal, setBudgetGoal] = usePersistentState(
@@ -11165,14 +11166,25 @@ function WeddingApp({
       setSyncRetry((n) => n + 1);
     }, 5000);
   }, []);
+  const conflictStrikesRef = useRef({});
   const handleSyncFailure = useCallback((dataset, err) => {
     console.error(`Cloud sync failed (${dataset}):`, err);
     setCloudStatus("error");
     if (err?.code === "sync_conflict") {
-      notify(
-        "רשומה זו השתנתה במכשיר אחר. השינוי המקומי לא נכתב כדי לא לדרוס נתונים; העתיקו אותו לפני רענון.",
-        { tone: "error", duration: 12_000 }
-      );
+      //  A save racing a change from another device usually resolves once that change arrives and is
+      //  merged, so retry a couple of times before telling the user.
+      const strikes = (conflictStrikesRef.current[dataset] || 0) + 1;
+      conflictStrikesRef.current[dataset] = strikes;
+      if (strikes <= 2) {
+        scheduleSyncRetry();
+        return;
+      }
+      if (strikes === 3) {
+        notify(
+          "רשומה שערכתם נערכה באותו שדה גם במכשיר אחר, ולכן השינוי שלכם בה לא נשמר. שאר השינויים נשמרו. בדקו את הרשומה ועדכנו אותה שוב אחרי רענון.",
+          { tone: "error", duration: 12_000 }
+        );
+      }
       return;
     }
     scheduleSyncRetry();
@@ -11189,6 +11201,99 @@ function WeddingApp({
     //  שלה בעצמה, וכאן רק בולעים כדי שלא ייווצר unhandled rejection.
     syncChainRef.current = run.catch(() => {});
     return run;
+  }, []);
+
+  const datasetAllowed = useMemo(() => ({
+    guests: mayGuests,
+    tables: mayGuests,
+    vendors: mayVendors,
+    budget: mayFinance,
+    checklist: mayChecklist,
+  }), [mayGuests, mayVendors, mayFinance, mayChecklist]);
+  const pendingStorageKey = useCallback((key) => `${storagePrefix}pending:${key}`, [storagePrefix]);
+
+  /*  Every change that has not reached the cloud yet is journaled on this device right away.
+   *  The next load re-applies it instead of letting the cloud snapshot silently overwrite it.  */
+  const recordPending = useCallback((key) => {
+    if (!cloudReadyRef.current || !canEdit || !datasetAllowed[key]) return null;
+    const pending = computePending(key, datasetStateRef.current[key], prevIdsRef.current[key], baselineRowsRef.current[key]);
+    try {
+      if (isPendingEmpty(pending)) localStorage.removeItem(pendingStorageKey(key));
+      else localStorage.setItem(pendingStorageKey(key), JSON.stringify(pending));
+    } catch {
+      /* quota / private mode: the in-memory retry still applies */
+    }
+    return pending;
+  }, [canEdit, datasetAllowed, pendingStorageKey]);
+
+  const syncDataset = useCallback((key) => enqueueSync(async () => {
+    try {
+      setCloudStatus("saving");
+      prevIdsRef.current[key] = await cloudSyncDataset(
+        weddingId,
+        key,
+        datasetStateRef.current[key],
+        prevIdsRef.current[key],
+        baselineRowsRef.current[key],
+        { allowRestore: restoreIntentRef.current.has(key) }
+      );
+      restoreIntentRef.current.delete(key);
+      conflictStrikesRef.current[key] = 0;
+      setCloudStatus("synced");
+    } catch (err) {
+      handleSyncFailure(key, err);
+    } finally {
+      recordPending(key);
+    }
+  }), [enqueueSync, handleSyncFailure, recordPending, weddingId]);
+
+  const lastJournaledRef = useRef({});
+  useEffect(() => {
+    const current = { guests, tables, vendors, budget, checklist };
+    for (const key of Object.keys(current)) {
+      if (lastJournaledRef.current[key] === current[key]) continue;
+      lastJournaledRef.current[key] = current[key];
+      recordPending(key);
+    }
+  }, [guests, tables, vendors, budget, checklist, recordPending]);
+
+  //  Leaving the app (switching apps, locking the phone, closing the tab) commits the field being
+  //  typed in and saves immediately instead of waiting for the debounce, which may never fire.
+  const flushPendingSaves = useCallback(() => {
+    const focused = document.activeElement;
+    if (focused instanceof HTMLElement && focused.matches("input, textarea")) flushSync(() => focused.blur());
+    if (!cloudEnabled || !canEdit || !cloudReadyRef.current) return;
+    for (const key of Object.keys(datasetAllowed)) {
+      if (!isPendingEmpty(recordPending(key))) syncDataset(key);
+    }
+  }, [canEdit, cloudEnabled, datasetAllowed, recordPending, syncDataset]);
+  const flushPendingSavesRef = useRef(flushPendingSaves);
+  useLayoutEffect(() => {
+    flushPendingSavesRef.current = flushPendingSaves;
+  }, [flushPendingSaves]);
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") flushPendingSavesRef.current();
+    };
+    const onPageHide = () => flushPendingSavesRef.current();
+    //  iOS Safari does not blur a field when a button is tapped, so edits that save on blur were lost
+    //  when the tap switched screens. Blur first, like desktop browsers do on mousedown.
+    const onClickCapture = (event) => {
+      const focused = document.activeElement;
+      if (!(focused instanceof HTMLElement) || !focused.matches("input, textarea")) return;
+      const target = event.target;
+      if (!(target instanceof Element) || focused.contains(target)) return;
+      if (target.closest("label")?.control === focused) return;
+      flushSync(() => focused.blur());
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", onPageHide);
+    document.addEventListener("click", onClickCapture, true);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", onPageHide);
+      document.removeEventListener("click", onClickCapture, true);
+    };
   }, []);
 
   // Initial cloud load: seed an empty wedding from local data, then pull the truth.
@@ -11326,18 +11431,67 @@ function WeddingApp({
         }
         const data = await cloudFetchAll(weddingId, { scopes, isOwner });
         if (cancelled) return;
-        setGuests(data.guests);
-        setTables(data.tables);
-        setVendors(data.vendors);
-        setChecklist(data.checklist);
+        //  Changes this device made but never got to save (app closed, offline, failed save) go back on
+        //  top of the cloud copy; the regular sync then uploads them. Baselines stay the cloud copy.
+        const shown = { ...data };
+        let restoredCount = 0;
+        const unsyncedConflicts = [];
+        if (canEdit) {
+          for (const key of Object.keys(ENTITIES)) {
+            if (!datasetAllowed[key]) continue;
+            let pending = null;
+            try {
+              pending = JSON.parse(localStorage.getItem(pendingStorageKey(key)) || "null");
+            } catch {
+              pending = null;
+            }
+            if (isPendingEmpty(pending)) continue;
+            const result = reapplyPending(key, data[key], pending);
+            shown[key] = result.rows;
+            restoredCount += result.applied;
+            unsyncedConflicts.push(...result.conflicts.map((conflict) => ({ key, ...conflict })));
+          }
+        }
+        if (restoredCount) {
+          notify(
+            restoredCount === 1
+              ? "שינוי אחד שלא הספיק להישמר בפעם הקודמת הוחזר ונשמר עכשיו"
+              : `${restoredCount} שינויים שלא הספיקו להישמר בפעם הקודמת הוחזרו ונשמרים עכשיו`,
+            { tone: "success", duration: 8000 }
+          );
+        }
+        if (unsyncedConflicts.length) {
+          try {
+            const archiveKey = `${storagePrefix}unsynced-conflicts`;
+            const archive = JSON.parse(localStorage.getItem(archiveKey) || "[]");
+            archive.push({ at: new Date().toISOString(), items: unsyncedConflicts });
+            localStorage.setItem(archiveKey, JSON.stringify(archive.slice(-20)));
+          } catch {
+            /* the notice below still tells the user */
+          }
+          console.warn("Unsaved local changes conflicted with newer cloud data:", unsyncedConflicts);
+          const names = unsyncedConflicts
+            .map(({ row }) => row?.name || row?.title || row?.category || "")
+            .filter(Boolean)
+            .slice(0, 3)
+            .join(", ");
+          notify(
+            `${unsyncedConflicts.length === 1 ? "שינוי אחד" : `${unsyncedConflicts.length} שינויים`} מהפעם הקודמת לא הוחלו, כי אותן רשומות נערכו בינתיים במכשיר אחר${names ? `: ${names}` : ""}. כדאי לבדוק אותן.`,
+            { tone: "error", duration: 15_000 }
+          );
+        }
+        setGuests(shown.guests);
+        setTables(shown.tables);
+        setVendors(shown.vendors);
+        setChecklist(shown.checklist);
         //  השלמה חד-פעמית: חתונות שנוצרו לפני הקישור לתקציב מחזיקות
         //  ספקים בלי סעיף משלהם. מותנה בהרשאה לשני המסכים: למי ששותף
         //  לו מסך בודד רשימת הספקים מגיעה ריקה, והשלמה על סמך רשימה
         //  ריקה הייתה מוחקת לבעלים את כל סעיפי הספקים בתקציב.
         setBudget(
           canEdit && mayVendors && mayFinance
-            ? reconcileVendorBudgetRows(data.budget, data.vendors)
-            : data.budget
+            ? reconcileVendorBudgetRows(shown.budget, shown.vendors)
+            : shown.budget
         );
         //  הגדרות החתונה (יעד תקציב, קטגוריות, כותרות מסך התקציב) חיות ב-DB
         //  ולא ב-localStorage, אחרת הן נמחקות בכל יציאה מהמערכת ולא קיימות
@@ -11447,75 +11601,21 @@ function WeddingApp({
   // צופה (viewer) לעולם לא כותב – ה-DB גם ידחה אותו, ואין טעם ברעש.
   useEffect(() => {
     if (!cloudEnabled || !canEdit || !mayGuests || !cloudReadyRef.current) return;
-    const timer = setTimeout(() => {
-      enqueueSync(async () => {
-        try {
-          setCloudStatus("saving");
-          prevIdsRef.current.guests = await cloudSyncDataset(
-            weddingId,
-            "guests",
-            guests,
-            prevIdsRef.current.guests,
-            baselineRowsRef.current.guests,
-            { allowRestore: restoreIntentRef.current.has("guests") }
-          );
-          restoreIntentRef.current.delete("guests");
-          setCloudStatus("synced");
-        } catch (err) {
-          handleSyncFailure("guests", err);
-        }
-      });
-    }, 800);
+    const timer = setTimeout(() => syncDataset("guests"), 800);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guests, syncRetry]);
 
   useEffect(() => {
     if (!cloudEnabled || !canEdit || !mayGuests || !cloudReadyRef.current) return;
-    const timer = setTimeout(() => {
-      enqueueSync(async () => {
-        try {
-          setCloudStatus("saving");
-          prevIdsRef.current.tables = await cloudSyncDataset(
-            weddingId,
-            "tables",
-            tables,
-            prevIdsRef.current.tables,
-            baselineRowsRef.current.tables,
-            { allowRestore: restoreIntentRef.current.has("tables") }
-          );
-          restoreIntentRef.current.delete("tables");
-          setCloudStatus("synced");
-        } catch (err) {
-          handleSyncFailure("tables", err);
-        }
-      });
-    }, 800);
+    const timer = setTimeout(() => syncDataset("tables"), 800);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tables, syncRetry]);
 
   useEffect(() => {
     if (!cloudEnabled || !canEdit || !mayVendors || !cloudReadyRef.current) return;
-    const timer = setTimeout(() => {
-      enqueueSync(async () => {
-        try {
-          setCloudStatus("saving");
-          prevIdsRef.current.vendors = await cloudSyncDataset(
-            weddingId,
-            "vendors",
-            vendors,
-            prevIdsRef.current.vendors,
-            baselineRowsRef.current.vendors,
-            { allowRestore: restoreIntentRef.current.has("vendors") }
-          );
-          restoreIntentRef.current.delete("vendors");
-          setCloudStatus("synced");
-        } catch (err) {
-          handleSyncFailure("vendors", err);
-        }
-      });
-    }, 800);
+    const timer = setTimeout(() => syncDataset("vendors"), 800);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [vendors, syncRetry]);
@@ -11566,6 +11666,17 @@ function WeddingApp({
               next.push(remote);
               baseline.set(local.id, remote);
               knownIds.add(local.id);
+            } else if (base && Number(remote._version) !== Number(base._version)) {
+              //  Edited here and elsewhere: keep both when they touched different fields, so the
+              //  next save is not rejected as stale. Same field changed both ways stays a conflict.
+              const merged = mergeRow(key, local, base, remote);
+              if (merged) {
+                next.push(merged);
+                baseline.set(local.id, remote);
+                knownIds.add(local.id);
+              } else {
+                next.push(local);
+              }
             } else {
               next.push(local);
             }
@@ -11636,50 +11747,14 @@ function WeddingApp({
 
   useEffect(() => {
     if (!cloudEnabled || !canEdit || !mayFinance || !cloudReadyRef.current) return;
-    const timer = setTimeout(() => {
-      enqueueSync(async () => {
-        try {
-          setCloudStatus("saving");
-          prevIdsRef.current.budget = await cloudSyncDataset(
-            weddingId,
-            "budget",
-            budget,
-            prevIdsRef.current.budget,
-            baselineRowsRef.current.budget,
-            { allowRestore: restoreIntentRef.current.has("budget") }
-          );
-          restoreIntentRef.current.delete("budget");
-          setCloudStatus("synced");
-        } catch (err) {
-          handleSyncFailure("budget", err);
-        }
-      });
-    }, 800);
+    const timer = setTimeout(() => syncDataset("budget"), 800);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [budget, syncRetry]);
 
   useEffect(() => {
     if (!cloudEnabled || !canEdit || !mayChecklist || !cloudReadyRef.current) return;
-    const timer = setTimeout(() => {
-      enqueueSync(async () => {
-        try {
-          setCloudStatus("saving");
-          prevIdsRef.current.checklist = await cloudSyncDataset(
-            weddingId,
-            "checklist",
-            checklist,
-            prevIdsRef.current.checklist,
-            baselineRowsRef.current.checklist,
-            { allowRestore: restoreIntentRef.current.has("checklist") }
-          );
-          restoreIntentRef.current.delete("checklist");
-          setCloudStatus("synced");
-        } catch (err) {
-          handleSyncFailure("checklist", err);
-        }
-      });
-    }, 800);
+    const timer = setTimeout(() => syncDataset("checklist"), 800);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [checklist, syncRetry]);

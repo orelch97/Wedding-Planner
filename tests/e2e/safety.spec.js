@@ -704,11 +704,9 @@ test.describe("emulator isolation and account lifecycle", () => {
     test.setTimeout(120_000);
     await signUp(page, uniqueIdentity("dupes"));
     await navigateTo(page, "guests");
-    // The duplicate-phone filter lives inside the filters panel.
-    await page.locator('[data-tour="guests-filters"]').getByRole("button", { name: /^סינונים/ }).click();
 
     const flags = page.locator("[data-duplicate-phone]:visible");
-    const chip = page.getByRole("button", { name: /נייד כפול/ });
+    const chip = page.locator('[data-tour="guests-filters"]').getByRole("button", { name: /נייד כפול/ });
     const guest = (name) => page.locator(`input[value="${name}"]:visible`).first();
     const add = async (name, phone) => {
       await openAddGuestForm(page);

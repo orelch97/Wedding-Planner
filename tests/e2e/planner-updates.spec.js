@@ -291,13 +291,14 @@ test("budget payment method offers 'check' and saves it", async ({ page }) => {
   await expect.poll(async () => (await cloud(page, "all")).budget.find((b) => b.id === 51)?.paymentMethod, { timeout: 30_000 }).toBe("Check");
 });
 
-test("guest filters sit in a closed panel; only 'missing mobile' stays on screen", async ({ page }) => {
+test("guest filters sit in a closed panel; 'missing mobile' and 'duplicate mobile' alerts stay on screen", async ({ page }) => {
   test.setTimeout(120_000);
   await signUp(page, uniqueIdentity("guest-filter-panel"), { readyTimeout: 60_000 });
   await seed(page, {
     guests: [
       { id: 11, name: "דנה", phone: "050-200-0001", category: "חברים", seats: 2, rsvp: "confirmed", attendingCount: 2, glatt: true },
       { id: 12, name: "יוסי", phone: "", category: "משפחה", seats: 1, rsvp: "pending" },
+      { id: 13, name: "דנה שוב", phone: "0502000001", category: "חברים", seats: 1, rsvp: "pending" },
     ],
   });
   await page.reload({ waitUntil: "domcontentloaded" });
@@ -313,21 +314,29 @@ test("guest filters sit in a closed panel; only 'missing mobile' stays on screen
   // Only the sort control may sit outside the filter panel.
   await expect(bar.locator('select:not([aria-label="מיון הרשימה"])')).toHaveCount(0);
   await expect(bar.getByRole("button", { name: /חסר נייד \(1\)/ })).toBeVisible();
+  const duplicates = bar.getByRole("button", { name: /נייד כפול \(2\)/ });
+  await expect(duplicates).toBeVisible();
   expect(await noHorizontalOverflow(page)).toBe(true);
+  await duplicates.click();
+  await expect(page.getByText("מציג 2 מתוך 3 רשומות")).toBeVisible();
+  await expect(toggle).not.toContainText(/\d/);
+  await duplicates.click();
+  await expect(page.getByText("מציג 3 מתוך 3 רשומות")).toBeVisible();
 
   await toggle.click();
   const panel = page.locator("#guest-filters-panel");
   await expect(panel).toBeVisible();
+  await expect(panel.getByRole("button", { name: /נייד כפול/ })).toHaveCount(0);
   await panel.getByRole("button", { name: "גלאט", exact: true }).click();
   await expect(panel.getByRole("button", { name: /הצגת 1 רשומות/ })).toBeVisible();
   expect(await noHorizontalOverflow(page)).toBe(true);
   await panel.getByRole("button", { name: /הצגת 1 רשומות/ }).click();
   await expect(panel).toHaveCount(0);
   await expect(toggle).toContainText("1");
-  await expect(page.getByText("מציג 1 מתוך 2 רשומות")).toBeVisible();
+  await expect(page.getByText("מציג 1 מתוך 3 רשומות")).toBeVisible();
 
   await bar.getByRole("button", { name: "נקה", exact: true }).click();
-  await expect(page.getByText("מציג 2 מתוך 2 רשומות")).toBeVisible();
+  await expect(page.getByText("מציג 3 מתוך 3 רשומות")).toBeVisible();
 });
 
 test("guest cards show the confirmed headcount, and the list can be sorted without the table", async ({ page }, testInfo) => {

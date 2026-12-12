@@ -685,6 +685,28 @@ test("rows deleted in iPlan disappear from the review once a newer full list arr
   await expect(modal.getByText("Deleted from iPlan")).toHaveCount(0);
 });
 
+test("a sync key issued for a second computer keeps the first computer's key working", async ({ page }) => {
+  test.setTimeout(120_000);
+  await signUpIplanOwner(page, "iplan-device-keys");
+  const { weddingId, env, first, second } = await page.evaluate(async () => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    const a = await store.issueIplanSyncToken(wedding.id);
+    const b = await store.issueIplanSyncToken(wedding.id);
+    return { weddingId: wedding.id, env: a.env, first: a.token, second: b.token };
+  });
+  expect(first).not.toBe(second);
+  const url = `http://127.0.0.1:5001/${process.env.GCLOUD_PROJECT}/europe-west1/iplanExtensionSync`;
+  const upload = (token) => fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ env, weddingId, token, rows: [{ name: "Device key guest", phone: "0507779010", invited: 1, rsvp: "pending" }] }),
+  }).then((res) => res.status);
+  expect(await upload(first)).toBe(200);
+  expect(await upload(second)).toBe(200);
+  expect(await upload("not-a-key")).toBe(403);
+});
+
 test("the bell compares iPlan and wedding record counts and names the records that differ", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === "chromium-mobile", "The RSVP notification bell is intentionally desktop-only.");
   test.setTimeout(120_000);

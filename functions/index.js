@@ -1037,20 +1037,41 @@ exports.issueIplanSyncToken = onCall({ region: REGION }, async (request) => {
   const weddingId = String(data.weddingId || "").trim();
   if (!weddingId) throw new HttpsError("invalid-argument", "חסר מזהה חתונה.");
 
-  await requireOwner(env, weddingId, uid);
+  await requireGuestEditor(env, weddingId, uid);
 
   const token = randomBytes(32).toString("base64url");
-  await weddingRef(env, weddingId)
-    .collection("iplan")
-    .doc("auth")
-    .set({
+  const authRef = weddingRef(env, weddingId).collection("iplan").doc("auth");
+  await db.runTransaction(async (tx) => {
+    const current = await tx.get(authRef);
+    const devices = { ...(current.exists ? current.get("devices") || {} : {}) };
+    //  The key issued before per-computer keys existed keeps working.
+    const legacyHash = current.exists ? current.get("tokenHash") : null;
+    if (legacyHash && !devices[legacyHash]) {
+      devices[legacyHash] = { issuedBy: current.get("updatedBy") || null, issuedAt: current.get("updatedAt") || null };
+    }
+    devices[hashToken(token)] = { issuedBy: uid, issuedAt: new Date() };
+    const ms = (value) => value?.toMillis?.() ?? value?.getTime?.() ?? 0;
+    const kept = Object.entries(devices)
+      .sort(([, a], [, b]) => ms(b.issuedAt) - ms(a.issuedAt))
+      .slice(0, IPLAN_MAX_DEVICE_KEYS);
+    tx.set(authRef, {
       tokenHash: hashToken(token),
+      devices: Object.fromEntries(kept),
       updatedBy: uid,
       updatedAt: FieldValue.serverTimestamp(),
     });
+  });
 
   return { token, weddingId, env };
 });
+
+const IPLAN_MAX_DEVICE_KEYS = 6;
+
+function iplanTokenAccepted(authDoc, token) {
+  if (!authDoc.exists) return false;
+  const hash = hashToken(token);
+  return authDoc.get("tokenHash") === hash || Boolean((authDoc.get("devices") || {})[hash]);
+}
 
 exports.iplanExtensionSync = onRequest({ region: REGION, cors: true }, async (req, res) => {
   if (req.method === "OPTIONS") {
@@ -1076,7 +1097,7 @@ exports.iplanExtensionSync = onRequest({ region: REGION, cors: true }, async (re
     }
 
     const authDoc = await weddingRef(env, weddingId).collection("iplan").doc("auth").get();
-    if (!authDoc.exists || authDoc.get("tokenHash") !== hashToken(token)) {
+    if (!iplanTokenAccepted(authDoc, token)) {
       res.status(403).json({ ok: false, error: "טוקן הסנכרון אינו תקף." });
       return;
     }
@@ -1107,7 +1128,7 @@ exports.iplanExtensionSync = onRequest({ region: REGION, cors: true }, async (re
 
     const mirrorEnv = env === "prod" ? "test" : "prod";
     const mirrorAuthDoc = await weddingRef(mirrorEnv, weddingId).collection("iplan").doc("auth").get();
-    if (mirrorAuthDoc.exists && mirrorAuthDoc.get("tokenHash") === hashToken(token)) {
+    if (iplanTokenAccepted(mirrorAuthDoc, token)) {
       await storeIplanSnapshot(mirrorEnv, weddingId, snapshot);
     }
 

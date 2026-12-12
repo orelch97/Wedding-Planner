@@ -12409,10 +12409,9 @@ function WeddingApp({
         cloudSnapshot={iplanSnapshot}
         iplanManagedRsvp={iplanManagedRsvp}
         weddingId={cloudEnabled ? weddingId : null}
-        isOwner={isOwner}
         autoApply={iplanAutoApply}
         onAutoApplyChange={canEdit && canViewIplanBell ? setIplanAutoApply : null}
-        onIssueToken={cloudEnabled && isOwner ? issueIplanSyncToken : null}
+        onIssueToken={cloudEnabled && canEdit && mayGuests ? issueIplanSyncToken : null}
         onCommitUpdates={handleCommitIplanUpdates}
         onNotify={notify}
       />

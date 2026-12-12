@@ -82,7 +82,6 @@ export function IplanSyncModal({
   cloudSnapshot = null,
   iplanManagedRsvp = null,
   weddingId = null,
-  isOwner = false,
   autoApply = null,
   onAutoApplyChange = null,
   onIssueToken = null,
@@ -832,7 +831,7 @@ export function IplanSyncModal({
           )}
 
           {/* Chrome extension token generator for wedding owner */}
-          {weddingId && isOwner && onIssueToken && (
+          {weddingId && onIssueToken && (
             <div className="rounded-2xl border border-slate-200 bg-slate-50/70">
               <button
                 type="button"

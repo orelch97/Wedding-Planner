@@ -46,6 +46,36 @@ test("guest summary cards can be swapped and persist after reload", async ({ pag
   expect(await cardLabels(page)).toEqual(DEFAULT_CARDS);
 });
 
+test("the unseated confirmed card shows seats to place and the record count", async ({ page }) => {
+  test.setTimeout(90_000);
+  await signUp(page, uniqueIdentity("guest-summary-unseated"), { readyTimeout: 60_000 });
+  await navigateTo(page, "guests");
+  await page.evaluate(async () => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    await store.cloudSeed(wedding.id, {
+      guests: [
+        { id: 61, name: "Confirmed two", phone: "050-600-0061", seats: 2, rsvp: "confirmed", attendingCount: 2, gift: 0 },
+        { id: 62, name: "Confirmed default", phone: "050-600-0062", seats: 3, rsvp: "confirmed", attendingCount: null, gift: 0 },
+        { id: 63, name: "Confirmed seated", phone: "050-600-0063", seats: 4, rsvp: "confirmed", attendingCount: 4, gift: 0 },
+        { id: 64, name: "Still pending", phone: "050-600-0064", seats: 5, rsvp: "pending", attendingCount: null, gift: 0 },
+      ],
+      tables: [{ id: 91, name: "Table one", type: "round", guestIds: [63] }],
+    });
+  });
+  await expect(page.getByText("4 רשומות ברשימה")).toBeVisible({ timeout: 30_000 });
+
+  await page.getByRole("button", { name: "התאמת כרטיסי הסיכום" }).click();
+  const editor = page.locator("#guest-summary-editor");
+  await editor.getByRole("button", { name: "מאשרים שלא שובצו" }).click();
+  await editor.getByRole("button", { name: "סיום" }).click();
+
+  const card = page.locator('[data-tour="guests-summary"] > div').filter({ hasText: "מאשרים שלא שובצו" });
+  await expect(card.locator("p").nth(1)).toHaveText("5");
+  await expect(card).toContainText("כיסאות לשיבוץ · 2 רשומות");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+});
+
 test("an untouched old five-card default is upgraded to the new default", async ({ page }) => {
   test.setTimeout(90_000);
   await signUp(page, uniqueIdentity("guest-summary-legacy"), { readyTimeout: 60_000 });

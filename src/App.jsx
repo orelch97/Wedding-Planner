@@ -3586,16 +3586,21 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     notify(`יוצאו ${sorted.length} רשומות לקובץ CSV`, { tone: "success" });
   }
 
-  const unseatedConfirmed = guests.filter(
+  const unseatedConfirmedGuests = guests.filter(
     (g) => g.rsvp === "confirmed" && !guestTableMap[g.id]
-  ).length;
+  );
+  //  Same headcount as the "אישרו הגעה" card: the confirmed number, or the record's seats when none was given.
+  const unseatedConfirmedSeats = unseatedConfirmedGuests.reduce(
+    (s, g) => s + (g.attendingCount != null ? Math.max(0, Number(g.attendingCount) || 0) : g.seats || 1),
+    0
+  );
   const summaryCardContent = {
     records: { icon: Users, label: "סה״כ רשומות", value: totals.count, tone: "gold" },
     seats: { icon: UserCheck, label: "סה״כ כיסאות", value: totals.seatsTotal, tone: "sage" },
     probably: { icon: Star, label: "כנראה יבואו", value: totals.probablySeats, sub: `${totals.probablyCount} רשומות מסומנות`, tone: "sage" },
     glatt: { icon: UtensilsCrossed, label: "מנות גלאט להזמין", value: totals.glattSeats, sub: `${totals.glattCount} רשומות מסומנות`, tone: "gold" },
     considering: { icon: HelpCircle, label: "לשקול הזמנה", value: totals.consideringCount, sub: "עדיין לא הוחלט", tone: "rose" },
-    unseated: { icon: Armchair, label: "מאשרים שלא שובצו", value: unseatedConfirmed, sub: "רשומות לשיבוץ", tone: "rose" },
+    unseated: { icon: Armchair, label: "מאשרים שלא שובצו", value: unseatedConfirmedSeats, sub: `כיסאות לשיבוץ · ${unseatedConfirmedGuests.length} רשומות`, tone: "rose" },
     drinkers: { icon: Wine, label: "שותים אלכוהול", value: totals.drinkers, sub: `${totals.drinkerRecords} רשומות`, tone: "gold" },
     gifts: { icon: Gift, label: "סה״כ מתנות", value: fmt(totals.gifts), tone: "sage" },
     ...Object.fromEntries(customFields.map((f) => {

@@ -707,6 +707,51 @@ test("a sync key issued for a second computer keeps the first computer's key wor
   expect(await upload("not-a-key")).toBe(403);
 });
 
+test("the bell shows seat counts that differ from iPlan and can update ours after confirmation", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name === "chromium-mobile", "The RSVP notification bell is intentionally desktop-only.");
+  test.setTimeout(120_000);
+  await signUpIplanOwner(page, "iplan-seat-mismatch");
+  await navigateTo(page, "guests");
+  const weddingId = await page.evaluate(async () => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const [wedding] = await store.listWeddings();
+    await store.cloudSeed(wedding.id, {
+      guests: [
+        { id: 911, name: "Seat gap guest", phone: "050-777-9011", seats: 1, rsvp: "confirmed", attendingCount: 1, gift: 0, mention: "Keep" },
+        { id: 912, name: "Seat match guest", phone: "050-777-9012", seats: 2, rsvp: "pending", attendingCount: null, gift: 0 },
+      ],
+    });
+    return wedding.id;
+  });
+  await expect(page.getByText("2 רשומות ברשימה")).toBeVisible({ timeout: 30_000 });
+  await page.evaluate((rows) => window.postMessage({ type: "WEDDING_PLANNER_IPLAN_ROWS", rows, syncedAt: new Date().toISOString() }, "*"), [
+    { name: "Seat gap guest", phone: "0507779011", invited: 4, rsvp: "confirmed", attendingCount: 1, hasResponse: true },
+    { name: "Seat match guest", phone: "0507779012", invited: 2, rsvp: "pending", attendingCount: 0, hasResponse: false },
+  ]);
+
+  await expect(page.getByTestId("activity-bell-badge")).toHaveText("1");
+  await page.getByTestId("activity-bell-btn").click();
+  await expect(page.getByTestId("iplan-count-check")).toContainText("1 עם מספר מוזמנים שונה");
+  const mismatches = page.getByTestId("iplan-seat-mismatches");
+  await expect(mismatches).toContainText("Seat gap guest: אצלנו 1 · ב-iPlan 4");
+  await expect(mismatches).not.toContainText("Seat match guest");
+
+  await mismatches.getByTestId("iplan-apply-seats-btn").click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toContainText("Seat gap guest: 1 ← 4");
+  await dialog.getByRole("button", { name: "עדכון", exact: true }).click();
+  await expect(page.getByText("מספר הכיסאות עודכן לפי iPlan ב-1 רשומות")).toBeVisible();
+
+  await expect.poll(async () => page.evaluate(async (id) => {
+    const store = await import("/src/lib/firebaseStore.js");
+    const data = await store.cloudFetchAll(id, { scopes: ["guests"] });
+    const guest = data.guests.find((g) => g.id === 911);
+    return `${guest.seats}|${guest.rsvp}|${guest.attendingCount}|${guest.mention}`;
+  }, weddingId), { timeout: 20_000 }).toBe("4|confirmed|1|Keep");
+  await page.getByTestId("activity-bell-btn").click();
+  await expect(page.getByTestId("iplan-count-check")).toContainText("מספר הרשומות ומספר המוזמנים זהים");
+});
+
 test("the bell compares iPlan and wedding record counts and names the records that differ", async ({ page }, testInfo) => {
   test.skip(testInfo.project.name === "chromium-mobile", "The RSVP notification bell is intentionally desktop-only.");
   test.setTimeout(120_000);

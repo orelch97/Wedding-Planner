@@ -635,6 +635,7 @@ export function reconcileIplan({
   const unansweredLocals = [];
   const unmatched = [];
   const ambiguous = [];
+  const seatMismatches = [];
   const handledAmbiguousKeys = new Set();
   const matchedGuestIds = new Set();
   let unchangedCount = 0;
@@ -743,6 +744,10 @@ export function reconcileIplan({
     matchedCount++;
 
     const seats = Math.max(1, Number(guest.seats) || 1);
+    const iplanInvited = Math.round(Number(row.invited) || 0);
+    if (iplanInvited > 0 && iplanInvited !== seats) {
+      seatMismatches.push({ guestId: guest.id, guestName: guest.name, iplanName: row.name, phone: guest.phone || row.phone || "", ourSeats: seats, iplanInvited });
+    }
     const currentRsvp = guest.rsvp || "pending";
     const currentAttendingCount =
       currentRsvp === "confirmed"
@@ -828,6 +833,7 @@ export function reconcileIplan({
     unmatched,
     ambiguous,
     missingInIplan,
+    seatMismatches,
   };
 }
 

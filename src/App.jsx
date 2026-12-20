@@ -422,7 +422,7 @@ function ConfirmHost() {
           tone={danger ? "danger" : "gold"}
           titleId="confirm-dialog-title"
           title={req.title}
-          subtitle={req.message ? <span id="confirm-dialog-message">{req.message}</span> : null}
+          subtitle={req.message ? <span id="confirm-dialog-message" className="block max-h-[50vh] overflow-y-auto whitespace-pre-line">{req.message}</span> : null}
         />
         <ModalFooter>
           <button
@@ -11058,8 +11058,27 @@ function WeddingApp({
       onlyInIplan: iplanReconciliation.unmatched,
       onlyInOurs: iplanReconciliation.missingInIplan,
       ambiguous: iplanReconciliation.ambiguous,
+      seatMismatches: iplanReconciliation.seatMismatches,
     };
   }, [iplanReconciliation, guests.length]);
+
+  const handleApplyIplanSeats = useCallback(async (mismatches) => {
+    if (!mismatches?.length) return;
+    const seatedIds = new Set(tables.flatMap((t) => t.guestIds || []));
+    const seatedCount = mismatches.filter((m) => seatedIds.has(m.guestId)).length;
+    const ok = await confirmDialog({
+      title: "עדכון מספר המוזמנים לפי iPlan",
+      message:
+        `לעדכן את מספר הכיסאות ב-${mismatches.length} רשומות כך שיתאים ל-iPlan?\n` +
+        mismatches.map((m) => `• ${m.guestName}: ${m.ourSeats} ← ${m.iplanInvited}`).join("\n") +
+        (seatedCount ? `\n\n${seatedCount} מהן כבר משובצות לשולחן — כדאי לבדוק את התפוסה בשולחנות אחרי העדכון.` : ""),
+      confirmLabel: "עדכון",
+    });
+    if (!ok) return;
+    const nextSeats = new Map(mismatches.map((m) => [m.guestId, m.iplanInvited]));
+    setGuests((prev) => prev.map((g) => (nextSeats.has(g.id) ? { ...g, seats: nextSeats.get(g.id) } : g)));
+    notify(`מספר הכיסאות עודכן לפי iPlan ב-${mismatches.length} רשומות`, { tone: "success" });
+  }, [tables, setGuests]);
   const hasIplanSource =
     iplanExtensionAvailable ||
     Boolean(iplanSnapshot?.rows?.length);
@@ -12521,6 +12540,7 @@ function WeddingApp({
                   snapshotDevice={iplanSnapshot?.deviceLabel || ""}
                   serverSync={iplanSnapshot?.serverSync || null}
                   countCheck={iplanCountCheck}
+                  onApplySeats={canEdit && mayGuests ? handleApplyIplanSeats : null}
                 />
               </div>
             )}

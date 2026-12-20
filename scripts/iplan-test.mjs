@@ -335,16 +335,17 @@ await check("reconcileIplan detects transition from pending ('ממתין') to ma
   assert.equal(nextGuests[0].attendingCount, 0);
 });
 
-await check("iplan-extension content-iplan.js enforces passive DOM scraping on edits, 3-min export cooldown, and context guard", async () => {
+await check("iplan-extension content-iplan.js limits exports to once a minute, pulls the export after edits, and guards its context", async () => {
   const fs = await import("node:fs");
   const contentScript = fs.readFileSync(new URL("../iplan-extension/content-iplan.js", import.meta.url), "utf8");
-  assert.ok(contentScript.includes("EXPORT_FETCH_COOLDOWN_MS = 180_000"), "Must enforce 3-min export cooldown");
+  assert.ok(contentScript.includes("EXPORT_FETCH_COOLDOWN_MS = 60_000"), "Must enforce a 1-minute export cooldown");
   assert.ok(contentScript.includes("function isContextValid()"), "Must guard against invalidated extension context");
   assert.ok(contentScript.includes("window.__wpIplanCleanup = cleanup"), "Must clean up previous content-script instances");
   assert.ok(
-    contentScript.includes('runSync({ includeExport: false, forceExport: false, source: "iplan-dom-change" })'),
-    "DOM change events must trigger passive DOM sync without network export"
+    contentScript.includes('runSync({ includeExport: !isSearchFilterActiveOnPage(), forceExport: false, source: "iplan-dom-change" })'),
+    "Edits must pull the full export (with cooldown) unless a search filter is active"
   );
+  assert.ok(contentScript.includes('source: "iplan-new-row"'), "An unknown on-screen invitation must force the export");
   assert.ok(
     contentScript.includes("function isSearchFilterActiveOnPage()"),
     "Must detect active search filter to avoid unnecessary export.xls requests"
@@ -690,6 +691,21 @@ await check("reconcileIplan & applyIplanUpdates allow attendingCount greater tha
   assert.equal(resetResult.updates[0].fromAttendingCount, 4);
   assert.equal(resetResult.updates[0].toRsvp, "pending");
   assert.equal(resetResult.updates[0].toAttendingCount, 0);
+});
+
+await check("reconcileIplan lists guests missing from iPlan and seat counts that differ from iPlan", () => {
+  const guests = [
+    { id: 1, name: "הילה אלון", phone: "050-111-0001", seats: 1, rsvp: "confirmed", attendingCount: 1 },
+    { id: 2, name: "זוג תואם", phone: "050-111-0002", seats: 2, rsvp: "pending" },
+    { id: 3, name: "רק אצלנו", phone: "050-111-0003", seats: 1, rsvp: "pending" },
+  ];
+  const rows = [
+    { name: "הילה אלון", phone: "0501110001", invited: 4, rsvp: "confirmed", attendingCount: 1, hasResponse: true },
+    { name: "זוג תואם", phone: "0501110002", invited: 2, rsvp: "pending", attendingCount: 0, hasResponse: false },
+  ];
+  const result = reconcileIplan({ guests, rows });
+  assert.deepEqual(result.seatMismatches.map((m) => [m.guestId, m.ourSeats, m.iplanInvited]), [[1, 1, 4]]);
+  assert.deepEqual(result.missingInIplan.map((g) => g.id), [3]);
 });
 
 console.log(`\niPlan checks: ${passed} passed, ${failed} failed\n`);

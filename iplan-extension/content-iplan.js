@@ -359,13 +359,416 @@
   }
 
   let syncInProgress = false;
+  let seatingOpInProgress = false;
+  let activeReadPromise = null;
+  let cachedCsrfToken = "";
+
+  const delay = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  function getSeatingParsers() {
+    const p = globalThis.__wpIplanSeatingParsers;
+    if (!p) throw new Error("חסרים מנתחי ההושבה (seating-parsers.js) — יש לרענן את התוסף ולטעון מחדש את לשונית iPlan.");
+    return p;
+  }
+
+  function resolveEventId(explicitEventId) {
+    if (explicitEventId && /^\d+$/.test(String(explicitEventId))) return String(explicitEventId);
+    const eventMatch = location.pathname.match(/\/events\/(\d+)/);
+    return eventMatch ? eventMatch[1] : "284821";
+  }
+
+  function setBadgeTemporary(text, bg = "#0369a1") {
+    try {
+      badge.style.background = bg;
+      badge.textContent = text;
+    } catch {
+      // ignore
+    }
+  }
+
+  async function fetchWithRetry(url, options = {}, { maxRetries = 3 } = {}) {
+    let lastError = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      let response;
+      try {
+        response = await fetch(url, {
+          credentials: "same-origin",
+          cache: "no-store",
+          ...options,
+        });
+      } catch (err) {
+        lastError = err;
+        if (attempt < maxRetries) {
+          await delay(2000 * Math.pow(2, attempt));
+          continue;
+        }
+        throw new Error(`שגיאת רשת מול iPlan: ${err?.message || "החיבור נקטע"}`);
+      }
+
+      if (response.url.includes("sign_in") || response.status === 401) {
+        const err = new Error("הסשן ב־iPlan פג — יש להתחבר מחדש ללשונית iPlan.");
+        err.code = "SESSION_EXPIRED";
+        throw err;
+      }
+
+      if (response.status === 429 || response.status >= 500) {
+        if (attempt < maxRetries) {
+          const retryAfterRaw = response.headers.get("retry-after");
+          const retryAfterSec = retryAfterRaw ? Number(retryAfterRaw) : NaN;
+          const waitMs = Number.isFinite(retryAfterSec) && retryAfterSec > 0
+            ? Math.min(15_000, Math.round(retryAfterSec * 1000))
+            : Math.min(15_000, 2000 * Math.pow(2, attempt));
+          await delay(waitMs);
+          continue;
+        }
+        throw new Error(`שרת iPlan החזיר שגיאה ${response.status} לאחר מספר ניסיונות.`);
+      }
+
+      return response;
+    }
+    throw lastError || new Error("הבקשה ל־iPlan נכשלה.");
+  }
+
+  async function ensureCsrfToken(eventId, forceRefresh = false) {
+    if (cachedCsrfToken && !forceRefresh) return cachedCsrfToken;
+    const parsers = getSeatingParsers();
+    if (!forceRefresh) {
+      const fromDom = parsers.extractCsrfToken(document.head?.innerHTML || "");
+      if (fromDom) {
+        cachedCsrfToken = fromDom;
+        return cachedCsrfToken;
+      }
+    }
+    const res = await fetchWithRetry(`${location.origin}/he-IL/client/events/${eventId}/sketch`, {
+      method: "GET",
+      headers: { Accept: "text/html,application/xhtml+xml,*/*" },
+    });
+    if (!res.ok) throw new Error(`טעינת עמוד ההושבה ב־iPlan נכשלה (${res.status}).`);
+    const html = await res.text();
+    const token = parsers.extractCsrfToken(html);
+    if (!token) throw new Error("לא נמצא אסימון CSRF בעמוד iPlan — נסו לרענן את לשונית iPlan.");
+    cachedCsrfToken = token;
+    return cachedCsrfToken;
+  }
+
+  async function readSeatingState({ eventId: explicitEventId } = {}) {
+    if (activeReadPromise) return activeReadPromise;
+    if (seatingOpInProgress) return { ok: false, error: "פעולת הושבה אחרת כבר רצה כעת." };
+    seatingOpInProgress = true;
+    setBadgeTemporary("קורא מצב הושבה מ־iPlan...", "#0369a1");
+    activeReadPromise = (async () => {
+      try {
+        const parsers = getSeatingParsers();
+        const eventId = resolveEventId(explicitEventId);
+        const base = `${location.origin}/he-IL/client/events/${eventId}`;
+
+        // 1. Sketch HTML -> tables + fresh CSRF token
+        const sketchRes = await fetchWithRetry(`${base}/sketch`, {
+          method: "GET",
+          headers: { Accept: "text/html,application/xhtml+xml,*/*" },
+        });
+        if (!sketchRes.ok) throw new Error(`קריאת סקיצת השולחנות נכשלה (${sketchRes.status}).`);
+        const sketchHtml = await sketchRes.text();
+        const csrfToken = parsers.extractCsrfToken(sketchHtml) || (await ensureCsrfToken(eventId, true));
+        cachedCsrfToken = csrfToken;
+        const tables = parsers.parseSketchTables(sketchHtml);
+
+        const xhrHeaders = {
+          Accept: "*/*;q=0.5, text/javascript, application/javascript",
+          "X-Requested-With": "XMLHttpRequest",
+          "X-CSRF-Token": csrfToken,
+        };
+
+        // 2. Invitations grid_api -> invitation_id <-> phone mapping
+        const invRes = await fetchWithRetry(`${base}/invitations`, {
+          method: "GET",
+          headers: { Accept: "text/html,application/xhtml+xml,*/*" },
+        });
+        if (!invRes.ok) throw new Error(`קריאת רשימת ההזמנות נכשלה (${invRes.status}).`);
+        const invHtml = await invRes.text();
+        const baseParams = parsers.extractServerParams(invHtml) || {};
+        for (const key of Object.keys(baseParams)) {
+          if (key.startsWith("filter_")) baseParams[key] = baseParams[key] === "all" ? "all" : "";
+        }
+        const gridInvitations = [];
+        const seenGridIds = new Set();
+        for (let page = 1; page <= 5; page++) {
+          const qp = new URLSearchParams();
+          for (const [k, v] of Object.entries(baseParams)) {
+            qp.set(k, v == null ? "" : String(v));
+          }
+          qp.set("paging_page_size", "1000");
+          qp.set("paging_current_page", String(page));
+          qp.set("utf8", "✓");
+          qp.set("authenticity_token", csrfToken);
+          qp.set("_", String(Date.now()));
+          const gRes = await fetchWithRetry(`${base}/invitations/grid_api?${qp.toString()}`, {
+            method: "GET",
+            headers: xhrHeaders,
+          });
+          if (!gRes.ok) throw new Error(`קריאת grid_api נכשלה (${gRes.status}).`);
+          const gText = await gRes.text();
+          const rows = parsers.parseGridInvitations(gText);
+          let added = 0;
+          for (const row of rows) {
+            if (!seenGridIds.has(row.invitationId)) {
+              seenGridIds.add(row.invitationId);
+              gridInvitations.push(row);
+              added++;
+            }
+          }
+          if (rows.length < 1000 || added === 0) break;
+          await delay(300);
+        }
+
+        // 3. Seating state across all pages (filter_rsvp_status=all)
+        const seatings = [];
+        const seenSeatingIds = new Set();
+        for (let page = 1; page <= 30; page++) {
+          const url = `${base}/sketch/filter_invitations?utf8=%E2%9C%93&filter_free_text=&page=${page}&filter_side=&filter_group=&filter_rsvp_status=all`;
+          const sRes = await fetchWithRetry(url, {
+            method: "GET",
+            headers: xhrHeaders,
+          });
+          if (!sRes.ok) throw new Error(`קריאת מצב ההושבה בעמוד ${page} נכשלה (${sRes.status}).`);
+          const sText = await sRes.text();
+          const parsed = parsers.parseFilterInvitationsPage(sText);
+          let added = 0;
+          for (const item of parsed.items) {
+            if (!seenSeatingIds.has(item.invitationId)) {
+              seenSeatingIds.add(item.invitationId);
+              seatings.push(item);
+              added++;
+            }
+          }
+          if (!parsed.hasNextPage || parsed.items.length === 0 || added === 0) break;
+          await delay(250);
+        }
+
+        setBadgeTemporary(`מצב הושבה נקרא ✓ (${tables.length} שולחנות, ${seatings.length} הזמנות)`, "#059669");
+        return {
+          ok: true,
+          eventId,
+          fetchedAt: new Date().toISOString(),
+          tables,
+          gridInvitations,
+          seatings,
+        };
+      } catch (err) {
+        setBadgeTemporary(`שגיאה בקריאת הושבה: ${err?.message || "נכשל"}`, "#b91c1c");
+        return { ok: false, code: err?.code || "READ_FAILED", error: err?.message || "קריאת מצב ההושבה נכשלה." };
+      } finally {
+        seatingOpInProgress = false;
+        activeReadPromise = null;
+      }
+    })();
+    return activeReadPromise;
+  }
+
+  async function doSeatOnTable({ base, eventId, invitationId, tableId, shapeId, existingTableSeatingId, retriedCsrf = false }) {
+    const parsers = getSeatingParsers();
+    const csrfToken = await ensureCsrfToken(eventId, retriedCsrf);
+    const body = new URLSearchParams({
+      invitation_id: String(invitationId),
+      table_id: String(tableId),
+      shape_id: String(shapeId),
+    });
+    const res = await fetchWithRetry(`${base}/invitations/${invitationId}/table_seatings/seat_on_table`, {
+      method: "POST",
+      headers: {
+        Accept: "*/*;q=0.5, text/javascript, application/javascript",
+        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+        "X-Requested-With": "XMLHttpRequest",
+        "X-CSRF-Token": csrfToken,
+      },
+      body: body.toString(),
+    });
+    if ((res.status === 403 || res.status === 422) && !retriedCsrf) {
+      return doSeatOnTable({ base, eventId, invitationId, tableId, shapeId, existingTableSeatingId, retriedCsrf: true });
+    }
+    if (!res.ok) throw new Error(`שיבוץ לשולחן נכשל (${res.status}).`);
+    const text = await res.text();
+    let parsed = parsers.parseSeatOnTableResponse(text);
+    let usedSeatingIdFallback = false;
+
+    if (!parsed.seated && existingTableSeatingId) {
+      usedSeatingIdFallback = true;
+      const fallbackBody = new URLSearchParams({
+        invitation_id: String(invitationId),
+        table_id: String(tableId),
+        shape_id: String(shapeId),
+        table_seating_id: String(existingTableSeatingId),
+      });
+      const res2 = await fetchWithRetry(`${base}/invitations/${invitationId}/table_seatings/seat_on_table`, {
+        method: "POST",
+        headers: {
+          Accept: "*/*;q=0.5, text/javascript, application/javascript",
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-Requested-With": "XMLHttpRequest",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: fallbackBody.toString(),
+      });
+      if (!res2.ok) throw new Error(`שיבוץ חוזר לשולחן נכשל (${res2.status}).`);
+      parsed = parsers.parseSeatOnTableResponse(await res2.text());
+    }
+
+    if (!parsed.seated) {
+      throw new Error("שרת iPlan לא אישר את השיבוץ בתגובה.");
+    }
+    return {
+      ok: true,
+      tableSeatingId: parsed.tableSeatingId,
+      tableNum: parsed.tableNum,
+      seatedCount: parsed.seatedCount,
+      usedSeatingIdFallback,
+    };
+  }
+
+  async function doRemoveFromTable({ base, eventId, invitationId, tableSeatingId, tableId, retriedCsrf = false }) {
+    const parsers = getSeatingParsers();
+    const csrfToken = await ensureCsrfToken(eventId, retriedCsrf);
+    const res = await fetchWithRetry(
+      `${base}/invitations/${invitationId}/table_seatings/${tableSeatingId}/remove_from_table?table_id=${encodeURIComponent(tableId)}`,
+      {
+        method: "POST",
+        headers: {
+          Accept: "*/*;q=0.5, text/javascript, application/javascript",
+          "X-Requested-With": "XMLHttpRequest",
+          "X-CSRF-Token": csrfToken,
+        },
+      }
+    );
+    if ((res.status === 403 || res.status === 422) && !retriedCsrf) {
+      return doRemoveFromTable({ base, eventId, invitationId, tableSeatingId, tableId, retriedCsrf: true });
+    }
+    if (!res.ok) throw new Error(`הסרה משולחן נכשלה (${res.status}).`);
+    const parsed = parsers.parseRemoveFromTableResponse(await res.text());
+    if (!parsed.removed) {
+      throw new Error("שרת iPlan לא אישר את ההסרה מהשולחן.");
+    }
+    return { ok: true, tableSeatingId: parsed.tableSeatingId || tableSeatingId };
+  }
+
+  async function executeSeatingOp({ op, eventId: explicitEventId } = {}) {
+    if (!op || !op.kind || !op.invitationId) return { ok: false, error: "פעולת הושבה לא תקינה." };
+    if (activeReadPromise) {
+      await activeReadPromise.catch(() => {});
+    }
+    if (seatingOpInProgress) return { ok: false, error: "פעולת הושבה אחרת כבר רצה כעת." };
+    seatingOpInProgress = true;
+    try {
+      const eventId = resolveEventId(explicitEventId);
+      const base = `${location.origin}/he-IL/client/events/${eventId}`;
+      await ensureCsrfToken(eventId, false);
+
+      if (op.kind === "assign") {
+        setBadgeTemporary(`משבץ לשולחן ${op.toTableNum}...`, "#0369a1");
+        const res = await doSeatOnTable({
+          base,
+          eventId,
+          invitationId: op.invitationId,
+          tableId: op.toTableId,
+          shapeId: op.toShapeId,
+          existingTableSeatingId: op.existingTableSeatingId || null,
+        });
+        return { ok: true, kind: "assign", ...res };
+      }
+
+      if (op.kind === "remove") {
+        setBadgeTemporary(`מסיר משולחן ${op.fromTableNum}...`, "#0369a1");
+        const res = await doRemoveFromTable({
+          base,
+          eventId,
+          invitationId: op.invitationId,
+          tableSeatingId: op.fromTableSeatingId,
+          tableId: op.fromTableId,
+        });
+        return { ok: true, kind: "remove", ...res };
+      }
+
+      if (op.kind === "move") {
+        setBadgeTemporary(`מעביר משולחן ${op.fromTableNum} ל־${op.toTableNum}...`, "#0369a1");
+        const rem = await doRemoveFromTable({
+          base,
+          eventId,
+          invitationId: op.invitationId,
+          tableSeatingId: op.fromTableSeatingId,
+          tableId: op.fromTableId,
+        });
+        await delay(600);
+        const seat = await doSeatOnTable({
+          base,
+          eventId,
+          invitationId: op.invitationId,
+          tableId: op.toTableId,
+          shapeId: op.toShapeId,
+          existingTableSeatingId: rem.tableSeatingId || op.fromTableSeatingId || null,
+        });
+        return { ok: true, kind: "move", ...seat };
+      }
+
+      return { ok: false, error: `סוג פעולה לא מוכר: ${op.kind}` };
+    } catch (err) {
+      setBadgeTemporary(`שגיאה בדחיפת הושבה: ${err?.message || "נכשל"}`, "#b91c1c");
+      return { ok: false, code: err?.code || "OP_FAILED", error: err?.message || "הפעולה מול iPlan נכשלה." };
+    } finally {
+      seatingOpInProgress = false;
+    }
+  }
+
+  async function verifySeatingTable({ tableId, eventId: explicitEventId } = {}) {
+    if (!tableId) return { ok: false, error: "חסר מזהה שולחן לאימות." };
+    try {
+      const parsers = getSeatingParsers();
+      const eventId = resolveEventId(explicitEventId);
+      const csrfToken = await ensureCsrfToken(eventId, false);
+      const res = await fetchWithRetry(
+        `${location.origin}/he-IL/client/events/${eventId}/sketch/tables/${encodeURIComponent(tableId)}/table_popup?_=${Date.now()}`,
+        {
+          method: "GET",
+          headers: {
+            Accept: "text/javascript, application/javascript, */*; q=0.01",
+            "X-Requested-With": "XMLHttpRequest",
+            "X-CSRF-Token": csrfToken,
+          },
+        }
+      );
+      if (!res.ok) throw new Error(`אימות שולחן נכשל (${res.status}).`);
+      const parsed = parsers.parseTablePopupResponse(await res.text());
+      return { ok: true, ...parsed };
+    } catch (err) {
+      return { ok: false, code: err?.code || "VERIFY_FAILED", error: err?.message || "אימות השולחן נכשל." };
+    }
+  }
+
+  async function refreshSeatingStats({ eventId: explicitEventId } = {}) {
+    try {
+      const eventId = resolveEventId(explicitEventId);
+      const csrfToken = await ensureCsrfToken(eventId, false);
+      const res = await fetchWithRetry(
+        `${location.origin}/he-IL/client/events/${eventId}/sketch/refresh_stats?_=${Date.now()}`,
+        {
+          method: "GET",
+          headers: {
+            Accept: "text/javascript, application/javascript, */*; q=0.01",
+            "X-Requested-With": "XMLHttpRequest",
+            "X-CSRF-Token": csrfToken,
+          },
+        }
+      );
+      return { ok: res.ok };
+    } catch (err) {
+      return { ok: false, code: err?.code || "REFRESH_FAILED", error: err?.message || "רענון סטטיסטיקות נכשל." };
+    }
+  }
 
   async function runSync({ includeExport = false, forceExport = false, source = "iplan-dom" } = {}) {
     if (!isContextValid()) {
       cleanup();
       return;
     }
-    if (syncInProgress) return;
+    if (syncInProgress || seatingOpInProgress) return;
     syncInProgress = true;
 
     if (forceExport) {
@@ -435,6 +838,30 @@
     if (msg && msg.type === "IPLAN_PAGE_COLLECT") {
       collectPageData({ includeExport: Boolean(msg.includeExport), forceExport: Boolean(msg.forceExport) })
         .then((data) => sendResponse({ ok: true, ...data }))
+        .catch((err) => sendResponse({ ok: false, error: err?.message }));
+      return true;
+    }
+    if (msg && msg.type === "IPLAN_SEATING_READ_STATE") {
+      readSeatingState(msg.payload || {})
+        .then((data) => sendResponse(data))
+        .catch((err) => sendResponse({ ok: false, error: err?.message }));
+      return true;
+    }
+    if (msg && msg.type === "IPLAN_SEATING_EXECUTE_OP") {
+      executeSeatingOp(msg.payload || {})
+        .then((data) => sendResponse(data))
+        .catch((err) => sendResponse({ ok: false, error: err?.message }));
+      return true;
+    }
+    if (msg && msg.type === "IPLAN_SEATING_VERIFY_TABLE") {
+      verifySeatingTable(msg.payload || {})
+        .then((data) => sendResponse(data))
+        .catch((err) => sendResponse({ ok: false, error: err?.message }));
+      return true;
+    }
+    if (msg && msg.type === "IPLAN_SEATING_REFRESH_STATS") {
+      refreshSeatingStats(msg.payload || {})
+        .then((data) => sendResponse(data))
         .catch((err) => sendResponse({ ok: false, error: err?.message }));
       return true;
     }

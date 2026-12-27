@@ -162,6 +162,7 @@ import ChecklistTemplateDialog from "./components/ChecklistTemplateDialog.jsx";
 import { computePending, isPendingEmpty, mergeRow, reapplyPending } from "./lib/pendingSync.js";
 import ModalHeader, { ModalFooter, MODAL_PANEL } from "./components/ModalHeader.jsx";
 import { IplanSyncModal, ActivityBell } from "./components/IplanSyncModal.jsx";
+import { IplanSeatingPushModal } from "./components/IplanSeatingPushModal.jsx";
 import { buildIplanManagedRsvpMap, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
 import { rebaseOnLatest } from "./lib/realtimeMerge.js";
 import { isAdminEmail } from "./lib/adminConfig.js";
@@ -6003,13 +6004,23 @@ function SeatingCategorySelect({ value, onChange, totalSeats, categories, seatsB
   );
 }
 
-function Seating({ guests, tables, setTables }) {
+function Seating({
+  guests,
+  tables,
+  setTables,
+  canPushIplanSeating = false,
+  iplanExtensionAvailable = false,
+  iplanSeatingPushCapable = false,
+}) {
   const canEdit = useCanEdit();
   const categories = useContext(CategoriesContext);
   const [newTable, setNewTable] = useState({ name: "", type: "standard" });
   const [search, setSearch] = useState("");
   const [catFilter, setCatFilter] = useState("all");
   const [pickerTableId, setPickerTableId] = useState(null);
+  const [iplanPushOpen, setIplanPushOpen] = useState(false);
+  const [editingTableId, setEditingTableId] = useState(null);
+  const [editingTableName, setEditingTableName] = useState("");
   //  Options are built only for the engaged control, so a table card never contains other tables' names.
   const [moveMenuGuestId, setMoveMenuGuestId] = useState(null);
   const pickerDialogRef = useRef(null);
@@ -6143,6 +6154,30 @@ function Seating({ guests, tables, setTables }) {
     return { confirmedSeats, seated: confirmedSeats - totalUnassignedSeats, waiting: totalUnassignedSeats, free };
   }, [guests, tables, guestById, guestSeats, totalUnassignedSeats]);
 
+  function startEditTable(t) {
+    setEditingTableId(t.id);
+    setEditingTableName(t.name || "");
+  }
+
+  function cancelEditTable() {
+    setEditingTableId(null);
+    setEditingTableName("");
+  }
+
+  function saveEditTable(tableId) {
+    const trimmed = editingTableName.trim();
+    if (!trimmed) {
+      notify("יש להזין שם שולחן", { tone: "error" });
+      return;
+    }
+    setTables((prev) =>
+      prev.map((t) => (t.id === tableId ? { ...t, name: trimmed } : t))
+    );
+    setEditingTableId(null);
+    setEditingTableName("");
+    notify(`שם השולחן עודכן ל“${trimmed}”`, { tone: "success" });
+  }
+
   function removeTable(tableId) {
     const t = tables.find((x) => x.id === tableId);
     confirmDialog({
@@ -6193,6 +6228,7 @@ function Seating({ guests, tables, setTables }) {
         subtitle="שולחן רגיל (12) או שולחן אבירים (24) · משבצים רק מי שאישרו הגעה"
         action={
           canEdit ? (
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
           <form
             data-tour="seating-add-table"
             onSubmit={addTable}
@@ -6221,6 +6257,16 @@ function Seating({ guests, tables, setTables }) {
               <Plus size={16} /> שולחן
             </button>
           </form>
+          {canPushIplanSeating && (
+            <button
+              type="button"
+              onClick={() => setIplanPushOpen(true)}
+              className="btn-secondary min-h-11 w-full shrink-0 justify-center sm:w-auto sm:pointer-fine:min-h-0 sm:px-3"
+            >
+              <Upload size={15} /> דחוף ל־iPlan
+            </button>
+          )}
+          </div>
           ) : null
         }
       />
@@ -6284,10 +6330,10 @@ function Seating({ guests, tables, setTables }) {
               key={t.id}
               className="rounded-3xl border border-slate-200/70 bg-white/70 p-4"
             >
-              <div className="mb-3 flex items-center justify-between">
-                <div className="flex items-center gap-2">
+              <div className="mb-3 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-1 items-center gap-2">
                   <div
-                    className={`grid h-9 w-9 place-items-center rounded-xl text-white ${
+                    className={`grid h-9 w-9 shrink-0 place-items-center rounded-xl text-white ${
                       isKnight
                         ? "bg-gradient-to-br from-gold-500 to-gold-600"
                         : "bg-gradient-to-br from-sage-400 to-sage-500"
@@ -6295,22 +6341,72 @@ function Seating({ guests, tables, setTables }) {
                   >
                     {isKnight ? <Crown size={18} /> : <Armchair size={18} />}
                   </div>
-                  <div>
-                    <p className="font-semibold text-slate-800">{t.name}</p>
-                    <p className="text-xs text-slate-500">
-                      {isKnight ? "שולחן אבירים" : "שולחן רגיל"}
-                    </p>
-                  </div>
+                  {editingTableId === t.id ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        saveEditTable(t.id);
+                      }}
+                      className="flex min-w-0 flex-1 items-center gap-1.5"
+                    >
+                      <input
+                        autoFocus
+                        value={editingTableName}
+                        onChange={(e) => setEditingTableName(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Escape") cancelEditTable();
+                        }}
+                        aria-label="עריכת שם שולחן"
+                        className="min-h-11 min-w-0 flex-1 rounded-xl border border-gold-300 bg-white px-2.5 py-1.5 text-base font-semibold text-slate-800 outline-none focus:border-gold-500 focus:ring-2 focus:ring-gold-200 sm:min-h-9 sm:text-sm"
+                      />
+                      <button
+                        type="submit"
+                        aria-label="שמירת שם שולחן"
+                        title="שמירה"
+                        className="btn-icon shrink-0 text-emerald-600 hover:bg-emerald-50 sm:pointer-fine:h-9 sm:pointer-fine:w-9"
+                      >
+                        <Check size={16} />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cancelEditTable}
+                        aria-label="ביטול עריכת שם שולחן"
+                        title="ביטול"
+                        className="btn-icon shrink-0 sm:pointer-fine:h-9 sm:pointer-fine:w-9"
+                      >
+                        <X size={16} />
+                      </button>
+                    </form>
+                  ) : (
+                    <div className="min-w-0">
+                      <p className="truncate font-semibold text-slate-800">{t.name}</p>
+                      <p className="text-xs text-slate-500">
+                        {isKnight ? "שולחן אבירים" : "שולחן רגיל"}
+                      </p>
+                    </div>
+                  )}
                 </div>
-                {canEdit && (
-                  <button
-                    onClick={() => removeTable(t.id)}
-                    aria-label={`מחיקת השולחן ${t.name}`}
-                    title="מחיקת שולחן"
-                    className="btn-icon-danger -m-1.5"
-                  >
-                    <X size={16} />
-                  </button>
+                {canEdit && editingTableId !== t.id && (
+                  <div className="flex shrink-0 items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => startEditTable(t)}
+                      aria-label={`עריכת שם השולחן ${t.name}`}
+                      title="עריכת שם שולחן"
+                      className="btn-icon"
+                    >
+                      <Pencil size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeTable(t.id)}
+                      aria-label={`מחיקת השולחן ${t.name}`}
+                      title="מחיקת שולחן"
+                      className="btn-icon-danger"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
                 )}
               </div>
 
@@ -6532,6 +6628,15 @@ function Seating({ guests, tables, setTables }) {
         </div>,
         document.body
       )}
+      <IplanSeatingPushModal
+        open={iplanPushOpen}
+        onClose={() => setIplanPushOpen(false)}
+        guests={guests}
+        tables={tables}
+        extensionAvailable={iplanExtensionAvailable}
+        seatingPushCapable={iplanSeatingPushCapable}
+        onNotify={notify}
+      />
     </Card>
   );
 }
@@ -11112,6 +11217,7 @@ function WeddingApp({
   const [iplanModalOpen, setIplanModalOpen] = useState(false);
   const [iplanSnapshot, setIplanSnapshot] = useState(null);
   const [iplanExtensionAvailable, setIplanExtensionAvailable] = useState(false);
+  const [iplanSeatingPushCapable, setIplanSeatingPushCapable] = useState(false);
   const [iplanActivity, setIplanActivity] = usePersistentState("iplanActivity", []);
 
   useEffect(() => {
@@ -11159,6 +11265,7 @@ function WeddingApp({
       if (event.source !== window || !event.data || typeof event.data !== "object") return;
       if (event.data.type === "WEDDING_PLANNER_IPLAN_EXTENSION_AVAILABLE") {
         setIplanExtensionAvailable(true);
+        if (event.data.capabilities?.seatingPush) setIplanSeatingPushCapable(true);
         return;
       }
       if (
@@ -11186,7 +11293,7 @@ function WeddingApp({
       }
     }
     function requestFromExtension() {
-      window.postMessage({ type: "WEDDING_PLANNER_REQUEST_IPLAN_ROWS" }, "*");
+      window.postMessage({ type: "WEDDING_PLANNER_REQUEST_IPLAN_ROWS" }, window.location.origin);
     }
     window.addEventListener("message", handleExtensionMessage);
     window.addEventListener("focus", requestFromExtension);
@@ -13005,7 +13112,14 @@ function WeddingApp({
           })()}
           {active === "seating" && (
             <CategoriesContext.Provider value={categories}>
-              <Seating guests={guests} tables={tables} setTables={setTables} />
+              <Seating
+                guests={guests}
+                tables={tables}
+                setTables={setTables}
+                canPushIplanSeating={canEdit && canViewIplanBell}
+                iplanExtensionAvailable={iplanExtensionAvailable}
+                iplanSeatingPushCapable={iplanSeatingPushCapable}
+              />
             </CategoriesContext.Provider>
           )}
           {active === "vendors" && (

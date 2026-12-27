@@ -469,6 +469,70 @@ async function performSync({ force = false, source = "auto" } = {}) {
   };
 }
 
+async function findLoggedInIplanTab() {
+  const tabs = await chrome.tabs.query({
+    url: ["https://app.iplan.co.il/*", "https://iplan.co.il/*"],
+  });
+  const active = tabs.filter((t) => t.id && !(t.url && t.url.includes("sign_in")));
+  if (!active.length) return null;
+  return (
+    active.find((t) => t.url && /\/events\/\d+\/sketch/.test(t.url)) ||
+    active.find((t) => t.url && /\/events\/\d+/.test(t.url)) ||
+    active[0]
+  );
+}
+
+const SEATING_ACTION_MAP = {
+  READ_STATE: "IPLAN_SEATING_READ_STATE",
+  EXECUTE_OP: "IPLAN_SEATING_EXECUTE_OP",
+  VERIFY_TABLE: "IPLAN_SEATING_VERIFY_TABLE",
+  REFRESH_STATS: "IPLAN_SEATING_REFRESH_STATS",
+};
+
+async function forwardSeatingRequest(action, payload = {}) {
+  const msgType = SEATING_ACTION_MAP[action];
+  if (!msgType) return { ok: false, error: `פעולת הושבה לא מוכרת: ${action}` };
+
+  const tab = await findLoggedInIplanTab();
+  if (!tab) {
+    return {
+      ok: false,
+      code: "NO_IPLAN_TAB",
+      error: "יש לפתוח לשונית מחוברת של iPlan בדפדפן (app.iplan.co.il) ולנסות שוב.",
+    };
+  }
+
+  const config = await getConfig();
+  const fullPayload = {
+    ...payload,
+    eventId: payload.eventId || config.eventId || "284821",
+  };
+
+  try {
+    return (await chrome.tabs.sendMessage(tab.id, { type: msgType, payload: fullPayload })) || {
+      ok: false,
+      error: "לא התקבלה תשובה מלשונית iPlan.",
+    };
+  } catch {
+    try {
+      await chrome.scripting.executeScript({
+        target: { tabId: tab.id },
+        files: ["seating-parsers.js", "content-iplan.js"],
+      });
+      await new Promise((r) => setTimeout(r, 250));
+      return (await chrome.tabs.sendMessage(tab.id, { type: msgType, payload: fullPayload })) || {
+        ok: false,
+        error: "לא התקבלה תשובה מלשונית iPlan.",
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err?.message || "התקשורת עם לשונית iPlan נכשלה — נסו לרענן את הלשונית.",
+      };
+    }
+  }
+}
+
 async function injectIntoExistingTabs() {
   try {
     const iplanTabs = await chrome.tabs.query({
@@ -478,7 +542,7 @@ async function injectIntoExistingTabs() {
       if (tab.id) {
         chrome.scripting.executeScript({
           target: { tabId: tab.id },
-          files: ["content-iplan.js"],
+          files: ["seating-parsers.js", "content-iplan.js"],
         }).catch(() => {});
       }
     }
@@ -487,8 +551,7 @@ async function injectIntoExistingTabs() {
       url: [
         "http://localhost/*",
         "http://127.0.0.1/*",
-        "https://*.onrender.com/*",
-        "https://*.web.app/*",
+        "https://wedding-planner-vixy.onrender.com/*",
       ],
     });
     for (const tab of plannerTabs) {
@@ -570,6 +633,12 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
       const next = { ...current, ...(message.config || {}) };
       await chrome.storage.local.set({ iplanConfig: next });
       sendResponse({ ok: true, config: next });
+      return;
+    }
+
+    if (message.type === "IPLAN_SEATING_REQUEST") {
+      const result = await forwardSeatingRequest(message.action, message.payload || {});
+      sendResponse(result);
       return;
     }
 

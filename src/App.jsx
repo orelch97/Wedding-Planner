@@ -3661,7 +3661,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
   }
 
   const unseatedConfirmedGuests = guests.filter(
-    (g) => g.rsvp === "confirmed" && !guestTableMap[g.id]
+    (g) => g.rsvp === "confirmed" && guestTableMap[g.id] == null
   );
   //  Same headcount as the "אישרו הגעה" card: the confirmed number, or the record's seats when none was given.
   const unseatedConfirmedSeats = unseatedConfirmedGuests.reduce(
@@ -6253,7 +6253,10 @@ function Seating({ guests, tables, setTables }) {
         <div data-tour="seating-unassigned" className="mb-5 rounded-2xl bg-amber-50/70 p-3 text-sm ring-1 ring-amber-200/70">
           <span className="font-semibold text-amber-700">
             <AlertCircle size={14} className="ml-1 inline" />
-            {unassigned.length} מוזמנים ללא שיבוץ:
+            {/*  רשומה אחת יכולה להחזיק כמה מקומות, ולכן מציגים את שני המספרים —
+                כמו בכרטיס “מאשרים שלא שובצו” במסך המוזמנים.  */}
+            {unassigned.length === 1 ? "רשומה אחת שאישרה הגעה ממתינה" : `${unassigned.length} רשומות שאישרו הגעה ממתינות`} לשיבוץ
+            ({totalUnassignedSeats === 1 ? "מקום אחד" : `${totalUnassignedSeats} מקומות`}):
           </span>{" "}
           {/*  רשימת השמות עלולה להיות ארוכה מאוד (מאות מוזמנים). בנייד היא
               נחתכת לשתי שורות כדי שהשולחנות עצמם יישארו מעל קו הקיפול.  */}

@@ -494,6 +494,7 @@ test("seating summary counts seats and a guest moves between tables in one step"
   await expect(summary).toContainText("3שובצו לשולחנות");
   await expect(summary).toContainText("2ממתינים לשיבוץ");
   await expect(summary).toContainText("21מקומות פנויים בשולחנות");
+  await expect(page.locator('[data-tour="seating-unassigned"]')).toContainText("רשומה אחת שאישרה הגעה ממתינה לשיבוץ (2 מקומות)");
 
   const move = page.getByRole("combobox", { name: "העברת רות לשולחן אחר" });
   await move.focus();

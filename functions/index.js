@@ -1316,10 +1316,71 @@ exports.triggerIplanSeatingSync = onCall({ region: REGION, timeoutSeconds: 300 }
 
   return runIplanSeatingServerSync(env, weddingId, {
     source: String(data.source || "client").trim().slice(0, 32) || "client",
+    verifyOnly: Boolean(data.verifyOnly),
   });
 });
 
 const SEATING_LOCK_TTL_MS = 240_000;
+const MAX_AUDIT_DISCREPANCIES = 150;
+const MAX_AUDIT_TABLES = 80;
+
+function sanitizeSeatingAudit(audit, { source, error = null } = {}) {
+  if (!audit || typeof audit !== "object") return null;
+  const rawDiscrepancies = Array.isArray(audit.discrepancies) ? audit.discrepancies : [];
+  const rawTables = Array.isArray(audit.tableSummaries) ? audit.tableSummaries : [];
+  return {
+    exactMatch: Boolean(audit.exactMatch),
+    status: audit.exactMatch ? "exact_match" : "drift",
+    tablesSignature: String(audit.tablesSignature || ""),
+    summary: {
+      matchedRecords: Number(audit.summary?.matchedRecords) || 0,
+      matchedTables: Number(audit.summary?.matchedTables) || 0,
+      totalCheckedTables: Number(audit.summary?.totalCheckedTables) || 0,
+      ourSeatedRecords: Number(audit.summary?.ourSeatedRecords) || 0,
+      iplanSeatedRecords: Number(audit.summary?.iplanSeatedRecords) || 0,
+      ourSeatedSeats: Number(audit.summary?.ourSeatedSeats) || 0,
+      iplanSeatedSeats: Number(audit.summary?.iplanSeatedSeats) || 0,
+      totalDiscrepancies: Number(audit.summary?.totalDiscrepancies) || 0,
+      missingCount: Number(audit.summary?.missingCount) || 0,
+      wrongTableCount: Number(audit.summary?.wrongTableCount) || 0,
+      extraCount: Number(audit.summary?.extraCount) || 0,
+      unverifiableCount: Number(audit.summary?.unverifiableCount) || 0,
+      seatMismatchCount: Number(audit.summary?.seatMismatchCount) || 0,
+      otherIssueCount: Number(audit.summary?.otherIssueCount) || 0,
+      fixableCount: Number(audit.summary?.fixableCount) || 0,
+    },
+    discrepancies: rawDiscrepancies.slice(0, MAX_AUDIT_DISCREPANCIES).map((d) => ({
+      kind: String(d.kind || ""),
+      kindLabel: String(d.kindLabel || ""),
+      reason: String(d.reason || ""),
+      reasonLabel: String(d.reasonLabel || "").slice(0, 200),
+      guestId: d.guestId ?? null,
+      guestName: String(d.guestName || "").slice(0, 160),
+      invitationId: d.invitationId != null ? String(d.invitationId) : null,
+      iplanName: String(d.iplanName || "").slice(0, 160),
+      ourTableNum: d.ourTableNum ?? null,
+      ourTableName: String(d.ourTableName || "").slice(0, 80),
+      iplanTableNum: d.iplanTableNum ?? null,
+      iplanTableNums: Array.isArray(d.iplanTableNums) ? d.iplanTableNums.slice(0, 10) : [],
+      ourSeats: d.ourSeats ?? null,
+      iplanSeats: d.iplanSeats ?? null,
+    })),
+    discrepanciesTruncated: rawDiscrepancies.length > MAX_AUDIT_DISCREPANCIES,
+    tableSummaries: rawTables.slice(0, MAX_AUDIT_TABLES).map((t) => ({
+      tableNum: Number(t.tableNum) || 0,
+      ourTableName: String(t.ourTableName || "").slice(0, 80),
+      ourTableSubtitle: String(t.ourTableSubtitle || "").slice(0, 80),
+      ourRecords: Number(t.ourRecords) || 0,
+      iplanRecords: Number(t.iplanRecords) || 0,
+      ourSeats: Number(t.ourSeats) || 0,
+      iplanSeats: Number(t.iplanSeats) || 0,
+      issueCount: Number(t.issueCount) || 0,
+      exactMatch: Boolean(t.exactMatch),
+    })),
+    source: String(source || ""),
+    error: error || null,
+  };
+}
 
 async function acquireSeatingLock(wRef, runId, source) {
   const lockRef = wRef.collection("iplan").doc("seatingLock");
@@ -1353,7 +1414,7 @@ async function releaseSeatingLock(wRef, runId) {
 async function runIplanSeatingServerSync(
   env,
   weddingId,
-  { fetchImpl, sleepImpl, opDelayMs, source = "server" } = {}
+  { fetchImpl, sleepImpl, opDelayMs, source = "server", verifyOnly = false } = {}
 ) {
   const wRef = weddingRef(env, weddingId);
   const runId = randomUUID();
@@ -1373,14 +1434,22 @@ async function runIplanSeatingServerSync(
     const sessionDoc = await sessionRef.get();
     const cookie = sessionDoc.exists ? String(sessionDoc.get("cookie") || "").trim() : "";
     if (!sessionDoc.exists || !cookie) {
-      Object.assign(status, { ok: false, error: "no_session", appliedCount: 0 });
-      await snapshotRef.set({ seatingSync: status }, { merge: true });
-      return { ok: false, error: "no_session", appliedCount: 0 };
+      const errCode = "no_session";
+      const patch = {
+        seatingAudit: { error: errCode, lastAttemptAt: FieldValue.serverTimestamp(), source },
+      };
+      if (!verifyOnly) patch.seatingSync = { ...status, ok: false, error: errCode, appliedCount: 0 };
+      await snapshotRef.set(patch, { merge: true });
+      return { ok: false, verifyOnly, error: errCode, appliedCount: 0, audit: null };
     }
     if (sessionDoc.get("expired")) {
-      Object.assign(status, { ok: false, error: "session_expired", appliedCount: 0 });
-      await snapshotRef.set({ seatingSync: status }, { merge: true });
-      return { ok: false, error: "session_expired", appliedCount: 0 };
+      const errCode = "session_expired";
+      const patch = {
+        seatingAudit: { error: errCode, lastAttemptAt: FieldValue.serverTimestamp(), source },
+      };
+      if (!verifyOnly) patch.seatingSync = { ...status, ok: false, error: errCode, appliedCount: 0 };
+      await snapshotRef.set(patch, { merge: true });
+      return { ok: false, verifyOnly, error: errCode, appliedCount: 0, audit: null };
     }
 
     const res = await syncWeddingSeatingToIplan({
@@ -1389,6 +1458,7 @@ async function runIplanSeatingServerSync(
       eventId: sessionDoc.get("eventId") || "284821",
       fetchImpl,
       sleepImpl,
+      verifyOnly,
       ...(opDelayMs !== undefined ? { opDelayMs } : {}),
     });
 
@@ -1399,9 +1469,44 @@ async function runIplanSeatingServerSync(
       });
     }
 
-    Object.assign(status, {
+    const cleanAudit = sanitizeSeatingAudit(res.audit, { source, error: null });
+    const checkedAtIso = new Date().toISOString();
+    const patch = {};
+
+    if (cleanAudit) {
+      patch.seatingAudit = {
+        ...cleanAudit,
+        checkedAt: FieldValue.serverTimestamp(),
+        lastAttemptAt: FieldValue.serverTimestamp(),
+      };
+    }
+
+    if (!verifyOnly) {
+      Object.assign(status, {
+        ok: res.ok === true,
+        error: res.error || null,
+        firstError: res.firstError || null,
+        appliedCount: Number(res.appliedCount) || 0,
+        assignCount: Number(res.assignCount) || 0,
+        moveCount: Number(res.moveCount) || 0,
+        removeCount: Number(res.removeCount) || 0,
+        unchangedCount: Number(res.unchangedCount) || 0,
+        skippedCount: Number(res.skippedCount) || 0,
+        remainingCount: Number(res.remainingCount) || 0,
+        ...(res.ok === true ? { lastSyncedAt: FieldValue.serverTimestamp() } : {}),
+      });
+      patch.seatingSync = status;
+    }
+
+    if (Object.keys(patch).length > 0) {
+      await snapshotRef.set(patch, { merge: true });
+    }
+
+    return {
       ok: res.ok === true,
+      verifyOnly,
       error: res.error || null,
+      firstError: res.firstError || null,
       appliedCount: Number(res.appliedCount) || 0,
       assignCount: Number(res.assignCount) || 0,
       moveCount: Number(res.moveCount) || 0,
@@ -1409,20 +1514,7 @@ async function runIplanSeatingServerSync(
       unchangedCount: Number(res.unchangedCount) || 0,
       skippedCount: Number(res.skippedCount) || 0,
       remainingCount: Number(res.remainingCount) || 0,
-      ...(res.ok === true ? { lastSyncedAt: FieldValue.serverTimestamp() } : {}),
-    });
-
-    await snapshotRef.set({ seatingSync: status }, { merge: true });
-    return {
-      ok: status.ok,
-      error: status.error,
-      appliedCount: status.appliedCount,
-      assignCount: status.assignCount,
-      moveCount: status.moveCount,
-      removeCount: status.removeCount,
-      unchangedCount: status.unchangedCount,
-      skippedCount: status.skippedCount,
-      remainingCount: status.remainingCount,
+      audit: cleanAudit ? { ...cleanAudit, checkedAt: checkedAtIso, lastAttemptAt: checkedAtIso } : null,
     };
   } catch (err) {
     if (err?.refreshedCookie) {
@@ -1432,18 +1524,22 @@ async function runIplanSeatingServerSync(
       }).catch(() => {});
     }
     const code = err?.code;
+    let errCode = "sync_failed";
     if (code === "session_expired") {
       await sessionRef.update({ expired: true, expiredAt: FieldValue.serverTimestamp() }).catch(() => {});
-      Object.assign(status, { ok: false, error: "session_expired", appliedCount: 0 });
+      errCode = "session_expired";
     } else if (code === "cloudflare_blocked") {
       // Do NOT mark serverSession expired on Cloudflare challenge so RSVP sync keeps running.
-      Object.assign(status, { ok: false, error: "cloudflare_blocked", appliedCount: 0 });
+      errCode = "cloudflare_blocked";
     } else {
       console.error("iPlan seating server sync failed:", err);
-      Object.assign(status, { ok: false, error: "sync_failed", appliedCount: 0 });
     }
-    await snapshotRef.set({ seatingSync: status }, { merge: true });
-    return { ok: false, error: status.error, appliedCount: 0 };
+    const patch = {
+      seatingAudit: { error: errCode, lastAttemptAt: FieldValue.serverTimestamp(), source },
+    };
+    if (!verifyOnly) patch.seatingSync = { ...status, ok: false, error: errCode, appliedCount: 0 };
+    await snapshotRef.set(patch, { merge: true });
+    return { ok: false, verifyOnly, error: errCode, appliedCount: 0, audit: null };
   } finally {
     await releaseSeatingLock(wRef, runId);
   }

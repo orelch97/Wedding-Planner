@@ -1064,6 +1064,7 @@ export async function fetchIplanSnapshot(weddingId) {
     deviceLabel: data.deviceLabel || "",
     serverSync: readServerSync(data.serverSync),
     seatingSync: readSeatingSync(data.seatingSync),
+    seatingAudit: readSeatingAudit(data.seatingAudit),
   };
 }
 
@@ -1084,6 +1085,7 @@ function readSeatingSync(raw) {
     lastSyncedAt: toIso(raw.lastSyncedAt),
     ok: raw.ok === true,
     error: raw.error || null,
+    firstError: raw.firstError || null,
     source: raw.source || "",
     appliedCount: Number(raw.appliedCount) || 0,
     assignCount: Number(raw.assignCount) || 0,
@@ -1092,6 +1094,42 @@ function readSeatingSync(raw) {
     unchangedCount: Number(raw.unchangedCount) || 0,
     skippedCount: Number(raw.skippedCount) || 0,
     remainingCount: Number(raw.remainingCount) || 0,
+  };
+}
+
+function readSeatingAudit(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const s = raw.summary && typeof raw.summary === "object" ? raw.summary : null;
+  return {
+    checkedAt: toIso(raw.checkedAt),
+    lastAttemptAt: toIso(raw.lastAttemptAt),
+    source: raw.source || "",
+    exactMatch: raw.exactMatch === true,
+    status: raw.status || "",
+    error: raw.error || null,
+    tablesSignature: raw.tablesSignature || "",
+    summary: s
+      ? {
+          matchedRecords: Number(s.matchedRecords) || 0,
+          matchedTables: Number(s.matchedTables) || 0,
+          totalCheckedTables: Number(s.totalCheckedTables) || 0,
+          ourSeatedRecords: Number(s.ourSeatedRecords) || 0,
+          iplanSeatedRecords: Number(s.iplanSeatedRecords) || 0,
+          ourSeatedSeats: Number(s.ourSeatedSeats) || 0,
+          iplanSeatedSeats: Number(s.iplanSeatedSeats) || 0,
+          totalDiscrepancies: Number(s.totalDiscrepancies) || 0,
+          missingCount: Number(s.missingCount) || 0,
+          wrongTableCount: Number(s.wrongTableCount) || 0,
+          extraCount: Number(s.extraCount) || 0,
+          unverifiableCount: Number(s.unverifiableCount) || 0,
+          seatMismatchCount: Number(s.seatMismatchCount) || 0,
+          otherIssueCount: Number(s.otherIssueCount) || 0,
+          fixableCount: Number(s.fixableCount) || 0,
+        }
+      : null,
+    discrepancies: Array.isArray(raw.discrepancies) ? raw.discrepancies : [],
+    discrepanciesTruncated: raw.discrepanciesTruncated === true,
+    tableSummaries: Array.isArray(raw.tableSummaries) ? raw.tableSummaries : [],
   };
 }
 
@@ -1116,6 +1154,7 @@ export function subscribeIplanSnapshot(weddingId, onChange, onError) {
         deviceLabel: data.deviceLabel || "",
         serverSync: readServerSync(data.serverSync),
         seatingSync: readSeatingSync(data.seatingSync),
+        seatingAudit: readSeatingAudit(data.seatingAudit),
       });
     },
     (err) => {
@@ -1182,11 +1221,13 @@ export async function commitIplanRsvpUpdates(
   return data;
 }
 
-export async function triggerIplanSeatingSync(weddingId, { source = "client" } = {}) {
+export async function triggerIplanSeatingSync(weddingId, { source = "client", verifyOnly = false } = {}) {
   requireWeddingId(weddingId);
   requireAuth();
   const call = httpsCallable(functions, "triggerIplanSeatingSync");
-  const { data } = await call({ env: FIREBASE_ENV, weddingId, source });
+  const payload = { env: FIREBASE_ENV, weddingId, source };
+  if (verifyOnly) payload.verifyOnly = true;
+  const { data } = await call(payload);
   return data;
 }
 

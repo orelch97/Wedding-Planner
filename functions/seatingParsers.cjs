@@ -196,7 +196,8 @@
     const classes = headerAttrs.match(/class=["']([^"']*)["']/i)?.[1] || "";
     const classTokens = classes.split(/\s+/).filter(Boolean);
     const invitationId = headerAttrs.match(/data-id=["'](\d+)["']/i)?.[1] || "";
-    const neededSeats = Number(headerAttrs.match(/data-needed_seats=["'](\d+)["']/i)?.[1] || 0) || 1;
+    const neededRaw = headerAttrs.match(/data-needed_seats=["'](\d+)["']/i)?.[1];
+    const neededSeats = neededRaw != null && Number.isFinite(Number(neededRaw)) ? Number(neededRaw) : 1;
     const isNotSeated = classTokens.includes("not_seated");
     const seated = !isNotSeated && classTokens.includes("seated");
     const splitted = !classTokens.includes("unsplitted") && classTokens.includes("splitted");
@@ -214,7 +215,11 @@
         trBody.match(/table_seating_drag_contents[^>]*data-id=["'](\d+)["']/i)?.[1] ||
         trBody.match(/data-id=["'](\d+)["'][^>]*table_seating_drag_contents/i)?.[1] ||
         null;
-      const entrySeats = Number(trAttrs.match(/data-needed_seats=["'](\d+)["']/i)?.[1] || 0) || neededSeats;
+      const entrySeatsRaw = trAttrs.match(/data-needed_seats=["'](\d+)["']/i)?.[1];
+      const entrySeats =
+        entrySeatsRaw != null && Number.isFinite(Number(entrySeatsRaw))
+          ? Number(entrySeatsRaw)
+          : neededSeats;
 
       const atTableMatch = trBody.match(/<td[^>]*class=["'][^"']*\bat_table\b[^"']*["'][^>]*>([\s\S]*?)<\/td>/i);
       const tableNumRaw = atTableMatch?.[1]?.match(/<span[^>]*class=["'][^"']*\bcount\b[^"']*["'][^>]*>\s*(\d+)\s*<\/span>/i)?.[1];
@@ -248,9 +253,11 @@
     const items = [];
     const seen = new Set();
 
-    const starts = Array.from(
-      html.matchAll(/<div([^>]*class=["'][^"']*\binvitation\b[^"']*["'][^>]*data-id=["']\d+["'][^>]*)>/gi)
-    );
+    const starts = Array.from(html.matchAll(/<div([^>]*\binvitation\b[^>]*)>/gi)).filter((m) => {
+      const attrs = m[1] || "";
+      const cls = attrs.match(/class=["']([^"']*)["']/i)?.[1] || "";
+      return /\binvitation\b/.test(cls) && /data-id=["']\d+["']/i.test(attrs);
+    });
 
     for (let i = 0; i < starts.length; i++) {
       const m = starts[i];
@@ -331,21 +338,27 @@
     const tableNum = numMatch ? Number(numMatch[1]) : null;
 
     const seatedGuests = [];
-    const starts = Array.from(
-      html.matchAll(/<div[^>]*class=["'][^"']*\btable_seating\b[^"']*["'][^>]*data-id=["'](\d+)["'][^>]*>/gi)
-    );
+    const starts = Array.from(html.matchAll(/<div([^>]*\btable_seating\b[^>]*)>/gi)).filter((m) => {
+      const attrs = m[1] || "";
+      const cls = attrs.match(/class=["']([^"']*)["']/i)?.[1] || "";
+      return /\btable_seating\b/.test(cls) && /data-id=["']\d+["']/i.test(attrs);
+    });
 
     for (let i = 0; i < starts.length; i++) {
       const m = starts[i];
-      const tableSeatingId = m[1];
+      const tableSeatingId = (m[1] || "").match(/data-id=["'](\d+)["']/i)?.[1] || null;
       const startIdx = m.index + m[0].length;
       const endIdx = i + 1 < starts.length ? starts[i + 1].index : html.length;
       const chunk = html.slice(startIdx, endIdx);
 
       const invitationId = chunk.match(/invitations\/(\d+)\/table_seatings\//i)?.[1] || null;
-      const seatsMatch = chunk.match(/<td[^>]*class=["'][^"']*\bguests\b[^"']*["'][^>]*>[\s\S]*?<span[^>]*class=["'][^"']*\bcount\b[^"']*["'][^>]*>\s*(\d+)\s*<\/span>/i);
+      const seatsMatch =
+        chunk.match(/<td[^>]*class=["'][^"']*\bguests\b[^"']*["'][^>]*>[\s\S]*?<span[^>]*class=["'][^"']*\bcount\b[^"']*["'][^>]*>\s*(\d+)\s*<\/span>/i) ||
+        chunk.match(/<span[^>]*class=["'][^"']*\bcount\b[^"']*["'][^>]*>\s*(\d+)\s*<\/span>/i);
       const seats = seatsMatch ? Number(seatsMatch[1]) : null;
-      const titleMatch = chunk.match(/<div[^>]*class=["'][^"']*\btitle\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i);
+      const titleMatch =
+        chunk.match(/<div[^>]*class=["'][^"']*\btitle\b[^"']*["'][^>]*>([\s\S]*?)<\/div>/i) ||
+        chunk.match(/<td[^>]*class=["'][^"']*\btitle\b[^"']*["'][^>]*>([\s\S]*?)<\/td>/i);
       const name = titleMatch ? stripTags(titleMatch[1]) : "";
 
       seatedGuests.push({ invitationId, tableSeatingId, seats, name });

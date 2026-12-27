@@ -21,6 +21,7 @@ import {
 import ModalHeader, { MODAL_PANEL } from "./ModalHeader.jsx";
 import { useAccessibleModal } from "../hooks/useAccessibleModal.js";
 import {
+  auditSeatingParity,
   formatSeatingOpLabel,
   reconcileSeatingPush,
 } from "../lib/iplanSeatingPush.js";
@@ -73,6 +74,7 @@ function IplanSeatingPushModalInner({
   seatingPushCapable = false,
   onNotify = null,
   onSyncSuccess = null,
+  onAuditCaptured = null,
 }) {
   const dialogRef = useRef(null);
   const closeBtnRef = useRef(null);
@@ -128,8 +130,16 @@ function IplanSeatingPushModalInner({
     setCompletedKeys(new Set());
     setFailedOps([]);
     setCanaryResult(null);
+    const checkedAt = new Date().toISOString();
+    onAuditCaptured?.({
+      ...auditSeatingParity({ guests, tables, iplanState: res }),
+      checkedAt,
+      lastAttemptAt: checkedAt,
+      source: "extension-manual",
+      error: null,
+    });
     return res;
-  }, []);
+  }, [guests, tables, onAuditCaptured]);
 
   useEffect(() => {
     if (!extensionAvailable || !seatingPushCapable) return undefined;
@@ -143,12 +153,20 @@ function IplanSeatingPushModalInner({
         return;
       }
       setIplanState(res);
+      const checkedAt = new Date().toISOString();
+      onAuditCaptured?.({
+        ...auditSeatingParity({ guests, tables, iplanState: res }),
+        checkedAt,
+        lastAttemptAt: checkedAt,
+        source: "extension-manual",
+        error: null,
+      });
     });
     return () => {
       active = false;
       cancelRef.current = true;
     };
-  }, [extensionAvailable, seatingPushCapable]);
+  }, [extensionAvailable, seatingPushCapable]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const verifySingleOp = useCallback(async (op) => {
     const tableId = op.kind === "remove" ? op.fromTableId : op.toTableId;
@@ -213,16 +231,25 @@ function IplanSeatingPushModalInner({
         setIplanState(fresh);
         const afterPlan = reconcileSeatingPush({ guests, tables, iplanState: fresh, includeRemovals });
         const allSynced = afterPlan.stats.totalOperations === 0;
+        const checkedAt = new Date().toISOString();
+        const audit = {
+          ...auditSeatingParity({ guests, tables, iplanState: fresh }),
+          checkedAt,
+          lastAttemptAt: checkedAt,
+          source: "extension-manual",
+          error: null,
+        };
+        onAuditCaptured?.(audit);
         setFinalVerification({
           ok: allSynced,
           remainingCount: afterPlan.stats.totalOperations,
         });
         setCompletedKeys(new Set());
-        if (allSynced) onSyncSuccess?.();
+        if (allSynced) onSyncSuccess?.(audit);
       }
       onNotify?.("בדיקת ה־Canary הושלמה ואומתה מול iPlan", { tone: verify.ok ? "success" : "info" });
     }
-  }, [remainingOps, running, verifySingleOp, guests, tables, includeRemovals, onNotify, onSyncSuccess]);
+  }, [remainingOps, running, verifySingleOp, guests, tables, includeRemovals, onNotify, onSyncSuccess, onAuditCaptured]);
 
   const runFullPush = useCallback(async () => {
     if (!remainingOps.length || running) return;
@@ -265,9 +292,19 @@ function IplanSeatingPushModalInner({
 
     await sendSeatingRequest("REFRESH_STATS", {}, 15_000);
     const fresh = await sendSeatingRequest("READ_STATE", {}, 60_000);
+    let freshAudit = null;
     if (fresh?.ok) {
       setIplanState(fresh);
       const afterPlan = reconcileSeatingPush({ guests, tables, iplanState: fresh, includeRemovals });
+      const checkedAt = new Date().toISOString();
+      freshAudit = {
+        ...auditSeatingParity({ guests, tables, iplanState: fresh }),
+        checkedAt,
+        lastAttemptAt: checkedAt,
+        source: "extension-manual",
+        error: null,
+      };
+      onAuditCaptured?.(freshAudit);
       setFinalVerification({
         ok: failed === 0 && !cancelRef.current && afterPlan.stats.totalOperations === 0,
         stopped: cancelRef.current,
@@ -288,10 +325,10 @@ function IplanSeatingPushModalInner({
 
     setRunning(false);
     if (failed === 0 && !cancelRef.current) {
-      onSyncSuccess?.();
+      onSyncSuccess?.(freshAudit);
       onNotify?.(`דחיפת ההושבה ל־iPlan הושלמה (${succeeded} פעולות)`, { tone: "success" });
     }
-  }, [remainingOps, running, guests, tables, includeRemovals, onNotify, onSyncSuccess]);
+  }, [remainingOps, running, guests, tables, includeRemovals, onNotify, onSyncSuccess, onAuditCaptured]);
 
   const canPush = extensionAvailable && seatingPushCapable;
   const hasCapacityOverflow = Boolean(plan && plan.capacityWarnings.length > 0);

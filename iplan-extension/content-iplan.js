@@ -524,7 +524,7 @@
         // 3. Seating state across all pages (filter_rsvp_status=all)
         const seatings = [];
         const seenSeatingIds = new Set();
-        for (let page = 1; page <= 30; page++) {
+        for (let page = 1; page <= 60; page++) {
           const url = `${base}/sketch/filter_invitations?utf8=%E2%9C%93&filter_free_text=&page=${page}&filter_side=&filter_group=&filter_rsvp_status=all`;
           const sRes = await fetchWithRetry(url, {
             method: "GET",
@@ -545,6 +545,31 @@
           await delay(250);
         }
 
+        // 4. Ground-truth table_popup fetch for every occupied table so zero seated guests can hide.
+        const occupiedTables = tables.filter((t) => Number(t.seatedCount) > 0).slice(0, 50);
+        const tablePopups = [];
+        for (let i = 0; i < occupiedTables.length; i++) {
+          const tbl = occupiedTables[i];
+          const pRes = await fetchWithRetry(
+            `${base}/sketch/tables/${encodeURIComponent(tbl.tableId)}/table_popup?_=${Date.now()}`,
+            {
+              method: "GET",
+              headers: xhrHeaders,
+            }
+          );
+          if (!pRes.ok) {
+            throw new Error(`קריאת פירוט שולחן ${tbl.num} נכשלה (${pRes.status}).`);
+          }
+          const parsedPopup = parsers.parseTablePopupResponse(await pRes.text());
+          tablePopups.push({
+            tableNum: Number(tbl.num),
+            tableId: String(tbl.tableId),
+            seatedCount: Number(tbl.seatedCount) || 0,
+            seatedGuests: parsedPopup.seatedGuests || [],
+          });
+          if (i + 1 < occupiedTables.length) await delay(100);
+        }
+
         setBadgeTemporary(`מצב הושבה נקרא ✓ (${tables.length} שולחנות, ${seatings.length} הזמנות)`, "#059669");
         return {
           ok: true,
@@ -553,6 +578,7 @@
           tables,
           gridInvitations,
           seatings,
+          tablePopups,
         };
       } catch (err) {
         setBadgeTemporary(`שגיאה בקריאת הושבה: ${err?.message || "נכשל"}`, "#b91c1c");

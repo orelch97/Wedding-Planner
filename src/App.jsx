@@ -163,8 +163,10 @@ import { computePending, isPendingEmpty, mergeRow, reapplyPending } from "./lib/
 import ModalHeader, { ModalFooter, MODAL_PANEL } from "./components/ModalHeader.jsx";
 import { IplanSyncModal, ActivityBell } from "./components/IplanSyncModal.jsx";
 import { IplanSeatingPushModal } from "./components/IplanSeatingPushModal.jsx";
+import { IplanSeatingAuditModal } from "./components/IplanSeatingAuditModal.jsx";
 import SeatingMoveMenu from "./components/SeatingMoveMenu.jsx";
-import { pushSeatingViaExtension } from "./lib/iplanSeatingBridge.js";
+import { pushSeatingViaExtension, verifySeatingViaExtension } from "./lib/iplanSeatingBridge.js";
+import { computeSeatingSignature, extractTableNumber } from "./lib/iplanSeatingPush.js";
 import { buildIplanManagedRsvpMap, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
 import { rebaseOnLatest } from "./lib/realtimeMerge.js";
 import { isAdminEmail } from "./lib/adminConfig.js";
@@ -1063,6 +1065,7 @@ function Sidebar({
   onCreateWedding,
   onOpenMembers,
   onOpenSettings,
+  seatingAlert = false,
 }) {
   const drawerRef = useRef(null);
   const drawerCloseRef = useRef(null);
@@ -1170,7 +1173,15 @@ function Sidebar({
                   className={isActive ? "" : "text-gold-500"}
                 />
                 {label}
-                {isActive && <ChevronLeft size={16} className="mr-auto" />}
+                {key === "seating" && seatingAlert && (
+                  <span
+                    aria-label="קיים פער סנכרון הושבה מול iPlan"
+                    className={`h-2 w-2 shrink-0 rounded-full bg-rose-500 ring-2 ${
+                      isActive ? "ring-gold-500" : "mr-auto ring-white"
+                    }`}
+                  />
+                )}
+                {isActive && <ChevronLeft size={16} className={key === "seating" && seatingAlert ? "mr-auto" : "mr-auto"} />}
               </button>
             );
           })}
@@ -1200,7 +1211,7 @@ function Sidebar({
 //  The phone tab bar shows these first; screens the member can't open are replaced by the next allowed ones.
 const MOBILE_TAB_KEYS = ["overview", "guests", "seating", "finance"];
 
-function MobileTabBar({ active, navItems, onChange, onOpenMenu, menuOpen }) {
+function MobileTabBar({ active, navItems, onChange, onOpenMenu, menuOpen, seatingAlert = false }) {
   const preferred = MOBILE_TAB_KEYS.map((key) => navItems.find((item) => item.key === key)).filter(Boolean);
   const tabs = [...preferred, ...navItems.filter((item) => !preferred.includes(item))].slice(0, 4);
   const moreActive = !tabs.some((item) => item.key === active);
@@ -1222,7 +1233,15 @@ function MobileTabBar({ active, navItems, onChange, onOpenMenu, menuOpen }) {
           return (
             <li key={key} className="min-w-0">
               <button type="button" onClick={() => onChange(key)} aria-current={isActive ? "page" : undefined} className={tabClass(isActive)}>
-                <span className={iconClass(isActive)}><Icon size={20} strokeWidth={isActive ? 2.25 : 1.9} /></span>
+                <span className={`relative ${iconClass(isActive)}`}>
+                  <Icon size={20} strokeWidth={isActive ? 2.25 : 1.9} />
+                  {key === "seating" && seatingAlert && (
+                    <span
+                      aria-label="קיים פער סנכרון הושבה מול iPlan"
+                      className="absolute top-0.5 right-1.5 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-white"
+                    />
+                  )}
+                </span>
                 <span className="max-w-full truncate">{short || label}</span>
               </button>
             </li>
@@ -6031,8 +6050,12 @@ function Seating({
   iplanExtensionAvailable = false,
   iplanSeatingPushCapable = false,
   seatingAutoStatus = null,
+  seatingParityView = null,
+  currentSeatingSignature = "",
   onSyncSeatingNow = null,
+  onVerifySeatingNow = null,
   onSeatingPushSuccess = null,
+  onSeatingAuditCaptured = null,
 }) {
   const canEdit = useCanEdit();
   const categories = useContext(CategoriesContext);
@@ -6041,6 +6064,8 @@ function Seating({
   const [catFilter, setCatFilter] = useState("all");
   const [pickerTableId, setPickerTableId] = useState(null);
   const [iplanPushOpen, setIplanPushOpen] = useState(false);
+  const [iplanAuditOpen, setIplanAuditOpen] = useState(false);
+  const [iplanAuditTableNum, setIplanAuditTableNum] = useState(null);
   const [editingTableId, setEditingTableId] = useState(null);
   const [editingTableName, setEditingTableName] = useState("");
   const [editingTableSubtitle, setEditingTableSubtitle] = useState("");
@@ -6302,80 +6327,172 @@ function Seating({
         }
       />
 
-      {canPushIplanSeating && (
-        <div
-          data-testid="seating-iplan-status-bar"
-          className={`mb-3 flex flex-col gap-2.5 rounded-2xl px-3.5 py-2.5 text-xs ring-1 sm:flex-row sm:items-center sm:justify-between ${
-            seatingAutoStatus?.error
-              ? "bg-rose-50/80 text-rose-900 ring-rose-200"
-              : seatingAutoStatus?.syncing
-              ? "bg-sky-50/80 text-sky-900 ring-sky-200"
-              : seatingAutoStatus?.dirty
-              ? "bg-amber-50/80 text-amber-900 ring-amber-200"
-              : "bg-emerald-50/70 text-emerald-900 ring-emerald-200/80"
-          }`}
-        >
-          <div className="flex min-w-0 items-start gap-2 sm:items-center">
-            {seatingAutoStatus?.syncing ? (
-              <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin text-sky-600 sm:mt-0" />
-            ) : seatingAutoStatus?.error ? (
-              <AlertTriangle size={15} className="mt-0.5 shrink-0 text-rose-600 sm:mt-0" />
-            ) : seatingAutoStatus?.dirty ? (
-              <Clock size={15} className="mt-0.5 shrink-0 text-amber-600 sm:mt-0" />
-            ) : (
-              <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-600 sm:mt-0" />
-            )}
-            <span className="min-w-0 leading-relaxed">
-              {seatingAutoStatus?.syncing ? (
-                <strong>מסנכרן אוטומטית את ההושבה אל iPlan…</strong>
-              ) : seatingAutoStatus?.error ? (
-                <span>
-                  <strong className="font-bold">סנכרון אוטומטי ל־iPlan: </strong>
-                  {SEATING_SYNC_ERROR_LABELS[seatingAutoStatus.error] || SEATING_SYNC_ERROR_LABELS.sync_failed}
-                  {seatingAutoStatus.errorDetail && (
-                    <span className="mt-0.5 block text-[11px] font-normal text-rose-700/90 break-words">
-                      {seatingAutoStatus.errorDetail}
-                    </span>
-                  )}
-                </span>
-              ) : seatingAutoStatus?.dirty ? (
-                <span>
-                  <strong className="font-bold">ממתין לסנכרון אוטומטי ל־iPlan… </strong>
-                  השינויים יידחפו אוטומטית בעוד מספר שניות (וגם ברקע מהשרת).
-                </span>
+      {canPushIplanSeating && (() => {
+        const audit = seatingParityView?.audit || null;
+        const auditSummary = audit?.summary || null;
+        const verifying = Boolean(seatingParityView?.verifying);
+        const syncing = Boolean(seatingAutoStatus?.syncing);
+        const dirty = Boolean(seatingAutoStatus?.dirty);
+        const sigMatches = Boolean(seatingParityView?.signatureMatches);
+        const hasDrift = Boolean(seatingParityView?.hasDrift);
+        const isStale = Boolean(seatingParityView?.isStale);
+        const verifiedExact = Boolean(seatingParityView?.verifiedExact);
+        const activeError = seatingAutoStatus?.error || seatingParityView?.error || null;
+        const totalIssues = Number(auditSummary?.totalDiscrepancies) || 0;
+        const checkedAtShort = formatSyncTimeShort(audit?.checkedAt || seatingAutoStatus?.lastSyncedAt);
+
+        let barTone = "bg-slate-50/90 text-slate-800 ring-slate-200";
+        if (syncing || verifying) barTone = "bg-sky-50/80 text-sky-900 ring-sky-200";
+        else if (hasDrift && sigMatches) barTone = "bg-rose-50/85 text-rose-900 ring-rose-200";
+        else if (dirty || (auditSummary && !sigMatches)) barTone = "bg-amber-50/85 text-amber-900 ring-amber-200";
+        else if (activeError) barTone = "bg-rose-50/80 text-rose-900 ring-rose-200";
+        else if (verifiedExact) barTone = "bg-emerald-50/75 text-emerald-900 ring-emerald-200/80";
+        else if (isStale) barTone = "bg-amber-50/60 text-amber-900 ring-amber-200/80";
+
+        return (
+          <div
+            data-testid="seating-iplan-status-bar"
+            className={`mb-3 flex flex-col gap-2.5 rounded-2xl px-3.5 py-2.5 text-xs ring-1 sm:flex-row sm:items-center sm:justify-between ${barTone}`}
+          >
+            <div className="flex min-w-0 items-start gap-2 sm:items-center">
+              {syncing || verifying ? (
+                <Loader2 size={15} className="mt-0.5 shrink-0 animate-spin text-sky-600 sm:mt-0" />
+              ) : (hasDrift && sigMatches) || activeError ? (
+                <AlertTriangle size={15} className="mt-0.5 shrink-0 text-rose-600 sm:mt-0" />
+              ) : dirty || (auditSummary && !sigMatches) || isStale || !auditSummary ? (
+                <Clock size={15} className="mt-0.5 shrink-0 text-amber-600 sm:mt-0" />
               ) : (
-                <span>
-                  <strong className="font-bold">סנכרון אוטומטי ל־iPlan פעיל ✓</strong>
-                  {seatingAutoStatus?.lastSyncedAt
-                    ? ` · עודכן לאחרונה ב־${formatSyncTimeShort(seatingAutoStatus.lastSyncedAt)}`
-                    : " · כל שינוי הושבה (גם מהפלאפון וכשהמחשב כבוי) מסתנכרן אוטומטית"}
-                </span>
+                <CheckCircle2 size={15} className="mt-0.5 shrink-0 text-emerald-600 sm:mt-0" />
               )}
-            </span>
-          </div>
-          <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:items-center">
-            {onSyncSeatingNow && (
+              <div className="min-w-0 leading-relaxed">
+                {syncing ? (
+                  <strong>מסנכרן ומאמת את ההושבה מול iPlan…</strong>
+                ) : verifying ? (
+                  <strong>מאמת את כל השולחנות והרשומות מול iPlan…</strong>
+                ) : hasDrift && sigMatches ? (
+                  <>
+                    <div>
+                      <strong className="font-bold">
+                        {totalIssues === 1
+                          ? "זוהה פער אחד מול iPlan — נדרשת בדיקה"
+                          : `זוהו ${totalIssues} פערים מול iPlan — נדרשת בדיקה`}
+                      </strong>
+                      {checkedAtShort && <span className="opacity-75"> · נבדק ב־{checkedAtShort}</span>}
+                    </div>
+                    <div className="mt-1 flex flex-wrap gap-1.5 text-[11px] font-semibold">
+                      {auditSummary.missingCount > 0 && (
+                        <span className="rounded-full bg-amber-100/90 px-2 py-0.5 text-amber-900">
+                          {auditSummary.missingCount} חסרים
+                        </span>
+                      )}
+                      {auditSummary.wrongTableCount > 0 && (
+                        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-rose-800">
+                          {auditSummary.wrongTableCount} בשולחן שונה
+                        </span>
+                      )}
+                      {auditSummary.extraCount > 0 && (
+                        <span className="rounded-full bg-orange-100 px-2 py-0.5 text-orange-900">
+                          {auditSummary.extraCount} עודפים ב־iPlan
+                        </span>
+                      )}
+                      {auditSummary.seatMismatchCount > 0 && (
+                        <span className="rounded-full bg-sky-100 px-2 py-0.5 text-sky-900">
+                          {auditSummary.seatMismatchCount} הפרש כיסאות
+                        </span>
+                      )}
+                      {auditSummary.otherIssueCount > 0 && (
+                        <span className="rounded-full bg-rose-100 px-2 py-0.5 text-rose-900">
+                          {auditSummary.otherIssueCount} התראות נוספות
+                        </span>
+                      )}
+                      {auditSummary.unverifiableCount > 0 && (
+                        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-purple-900">
+                          {auditSummary.unverifiableCount} לבדיקה ידנית
+                        </span>
+                      )}
+                    </div>
+                  </>
+                ) : dirty || (auditSummary && !sigMatches) ? (
+                  <span>
+                    <strong className="font-bold">בוצעו שינויים — ממתין לסנכרון ואימות מול iPlan… </strong>
+                    השינויים יידחפו וייבדקו אוטומטית בעוד מספר שניות.
+                  </span>
+                ) : activeError ? (
+                  <span>
+                    <strong className="font-bold">אימות וסנכרון ל־iPlan: </strong>
+                    {SEATING_SYNC_ERROR_LABELS[activeError] || SEATING_SYNC_ERROR_LABELS.sync_failed}
+                    {seatingAutoStatus?.errorDetail && (
+                      <span className="mt-0.5 block text-[11px] font-normal text-rose-700/90 break-words">
+                        {seatingAutoStatus.errorDetail}
+                      </span>
+                    )}
+                  </span>
+                ) : verifiedExact ? (
+                  <span>
+                    <strong className="font-bold">תואם 100% מול iPlan ✓</strong>
+                    {` · נבדקו ${auditSummary.matchedRecords} רשומות ב־${auditSummary.totalCheckedTables} שולחנות · 0 פערים`}
+                    {checkedAtShort ? ` · ${checkedAtShort}` : ""}
+                  </span>
+                ) : isStale && auditSummary ? (
+                  <span>
+                    <strong className="font-bold">האימות האחרון התיישן</strong>
+                    {checkedAtShort ? ` (נבדק ב־${checkedAtShort})` : ""}
+                    {" · לחצו ״אמת עכשיו״ לבדיקה עדכנית מול iPlan."}
+                  </span>
+                ) : (
+                  <span>
+                    <strong className="font-bold">טרם אומת מול iPlan</strong>
+                    {" · לחצו ״אמת עכשיו״ לבדיקת התאמה מלאה של כל השולחנות והרשומות."}
+                  </span>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:flex-wrap sm:items-center">
               <button
                 type="button"
-                onClick={onSyncSeatingNow}
-                disabled={Boolean(seatingAutoStatus?.syncing)}
-                className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-50 sm:min-h-8"
+                onClick={() => {
+                  setIplanAuditTableNum(null);
+                  setIplanAuditOpen(true);
+                }}
+                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 sm:min-h-8"
               >
-                <RefreshCw size={13} className={seatingAutoStatus?.syncing ? "animate-spin" : ""} />
-                סנכרן עכשיו
+                <CheckCircle2 size={13} className={hasDrift && sigMatches ? "text-rose-600" : "text-emerald-600"} />
+                {hasDrift && sigMatches ? `צפה בפערים (${totalIssues})` : "דוח התאמה"}
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setIplanPushOpen(true)}
-              className="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 sm:min-h-8"
-            >
-              <Upload size={13} />
-              בדיקה ידנית
-            </button>
+              {onVerifySeatingNow && (
+                <button
+                  type="button"
+                  onClick={onVerifySeatingNow}
+                  disabled={syncing || verifying}
+                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-50 sm:min-h-8"
+                >
+                  <RefreshCw size={13} className={verifying ? "animate-spin" : ""} />
+                  אמת עכשיו
+                </button>
+              )}
+              {onSyncSeatingNow && (
+                <button
+                  type="button"
+                  onClick={onSyncSeatingNow}
+                  disabled={syncing || verifying}
+                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-50 sm:min-h-8"
+                >
+                  <Upload size={13} />
+                  סנכרן עכשיו
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIplanPushOpen(true)}
+                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 sm:min-h-8"
+              >
+                <RefreshCw size={13} />
+                בדיקה ידנית
+              </button>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       <div data-testid="seating-summary" className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {[
@@ -6553,6 +6670,55 @@ function Seating({
                 max={cap}
                 tone={left <= 0 ? "rose" : "sage"}
               />
+              {canPushIplanSeating && (() => {
+                const tableNum = extractTableNumber(t.name);
+                const tAudit = tableNum != null ? seatingParityView?.tableAuditByNum?.get(tableNum) : null;
+                if (tAudit && !tAudit.exactMatch && seatingParityView?.signatureMatches) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIplanAuditTableNum(tableNum);
+                        setIplanAuditOpen(true);
+                      }}
+                      className="mt-2 inline-flex min-h-8 items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-200 transition hover:bg-rose-100"
+                    >
+                      <AlertTriangle size={11} aria-hidden="true" />
+                      {tAudit.issueCount === 1 ? "פער אחד ב־iPlan" : `${tAudit.issueCount} פערים ב־iPlan`}
+                    </button>
+                  );
+                }
+                if (t.guestIds.length > 0 && tableNum == null && seatingParityView?.audit?.summary) {
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIplanAuditTableNum(null);
+                        setIplanAuditOpen(true);
+                      }}
+                      className="mt-2 inline-flex min-h-8 items-center gap-1 rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200 transition hover:bg-amber-100"
+                    >
+                      <AlertTriangle size={11} aria-hidden="true" />
+                      ללא מספר שולחן ל־iPlan
+                    </button>
+                  );
+                }
+                if (
+                  tAudit &&
+                  tAudit.exactMatch &&
+                  seatingParityView?.signatureMatches &&
+                  !seatingParityView?.isStale &&
+                  t.guestIds.length > 0
+                ) {
+                  return (
+                    <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-0.5 text-[11px] font-semibold text-emerald-700 ring-1 ring-emerald-200/80">
+                      <CheckCircle2 size={11} aria-hidden="true" />
+                      תואם ל־iPlan
+                    </div>
+                  );
+                }
+                return null;
+              })()}
               {unconfirmedCount > 0 && (
                 <p
                   role="status"
@@ -6745,6 +6911,21 @@ function Seating({
         seatingPushCapable={iplanSeatingPushCapable}
         onNotify={notify}
         onSyncSuccess={onSeatingPushSuccess}
+        onAuditCaptured={onSeatingAuditCaptured}
+      />
+      <IplanSeatingAuditModal
+        open={iplanAuditOpen}
+        onClose={() => {
+          setIplanAuditOpen(false);
+          setIplanAuditTableNum(null);
+        }}
+        audit={seatingParityView?.audit || null}
+        currentSeatingSignature={currentSeatingSignature}
+        initialTableNum={iplanAuditTableNum}
+        verifying={Boolean(seatingParityView?.verifying)}
+        syncing={Boolean(seatingAutoStatus?.syncing)}
+        onVerifyNow={onVerifySeatingNow}
+        onFixAndSync={onSyncSeatingNow}
       />
     </Card>
   );
@@ -11551,11 +11732,11 @@ function WeddingApp({
   const [cloudReady, setCloudReady] = useState(false);
   const [initialLoadAttempt, setInitialLoadAttempt] = useState(0);
 
-  // --- Automatic iPlan seating sync (Cloud Function primary + Desktop Extension fallback) ---
+  // --- Automatic iPlan seating sync & continuous parity audit ---
   const seatingAutoAllowed = canEdit && canViewIplanBell;
   const seatingSignature = useMemo(
-    () => JSON.stringify((tables || []).map((t) => [t.id, t.name, t.guestIds || []])),
-    [tables]
+    () => computeSeatingSignature(guests, tables),
+    [guests, tables]
   );
   const [localSeatingSyncState, setLocalSeatingSyncState] = useState({
     syncing: false,
@@ -11564,10 +11745,70 @@ function WeddingApp({
     error: null,
     errorDetail: null,
   });
+  const [localSeatingAudit, setLocalSeatingAudit] = useState(null);
+  const [verifyingSeating, setVerifyingSeating] = useState(false);
+  const [auditNowTick, setAuditNowTick] = useState(() => Date.now());
   const seatingBaselineSigRef = useRef(null);
   const seatingDirtyRef = useRef(false);
   const seatingSyncingRef = useRef(false);
+  const seatingVerifyingRef = useRef(false);
   const seatingAutoTimerRef = useRef(null);
+
+  const runSeatingAuditOnly = useCallback(
+    async (source = "verify") => {
+      if (!seatingAutoAllowed || seatingSyncingRef.current || seatingVerifyingRef.current) return;
+      seatingVerifyingRef.current = true;
+      setVerifyingSeating(true);
+      try {
+        let result = null;
+        if (cloudEnabled && weddingId) {
+          try {
+            result = await triggerIplanSeatingSync(weddingId, { source, verifyOnly: true });
+          } catch {
+            result = { ok: false, error: "callable_unavailable" };
+          }
+        }
+        if ((!result || !result.ok || !result.audit) && iplanExtensionAvailable && iplanSeatingPushCapable) {
+          const extRes = await verifySeatingViaExtension({
+            guests: datasetStateRef.current.guests,
+            tables: datasetStateRef.current.tables,
+          });
+          if (extRes?.ok || result?.error === "callable_unavailable" || !cloudEnabled) {
+            result = extRes;
+          }
+        }
+        if (result?.ok && result?.audit) {
+          setLocalSeatingAudit(result.audit);
+          setAuditNowTick(Date.now());
+          if (source === "verify") {
+            const issues = Number(result.audit.summary?.totalDiscrepancies) || 0;
+            notify(
+              issues === 0
+                ? "אימות הושלם: תואם 100% מול iPlan ✓"
+                : `אימות הושלם: זוהו ${issues} פערים מול iPlan`,
+              { tone: issues === 0 ? "success" : "error" }
+            );
+          }
+        } else if (source === "verify") {
+          const errCode = result?.error || "sync_failed";
+          notify(
+            SEATING_SYNC_ERROR_LABELS[errCode] || "האימות מול iPlan נכשל.",
+            { tone: "error" }
+          );
+        }
+      } finally {
+        seatingVerifyingRef.current = false;
+        setVerifyingSeating(false);
+      }
+    },
+    [
+      seatingAutoAllowed,
+      cloudEnabled,
+      weddingId,
+      iplanExtensionAvailable,
+      iplanSeatingPushCapable,
+    ]
+  );
 
   const runAutoSeatingSync = useCallback(
     async (source = "auto") => {
@@ -11576,8 +11817,9 @@ function WeddingApp({
         clearTimeout(seatingAutoTimerRef.current);
         seatingAutoTimerRef.current = null;
       }
-      const sigAtStart = JSON.stringify(
-        (datasetStateRef.current.tables || []).map((t) => [t.id, t.name, t.guestIds || []])
+      const sigAtStart = computeSeatingSignature(
+        datasetStateRef.current.guests,
+        datasetStateRef.current.tables
       );
       seatingSyncingRef.current = true;
       setLocalSeatingSyncState((prev) => ({
@@ -11611,10 +11853,24 @@ function WeddingApp({
           if (extRes?.ok || result?.error === "callable_unavailable" || !cloudEnabled) {
             result = extRes;
           }
+        } else if (result?.ok && !result?.audit && iplanExtensionAvailable && iplanSeatingPushCapable) {
+          const extAudit = await verifySeatingViaExtension({
+            guests: datasetStateRef.current.guests,
+            tables: datasetStateRef.current.tables,
+          });
+          if (extAudit?.ok && extAudit?.audit) {
+            result = { ...result, audit: extAudit.audit };
+          }
         }
 
-        const sigNow = JSON.stringify(
-          (datasetStateRef.current.tables || []).map((t) => [t.id, t.name, t.guestIds || []])
+        if (result?.audit) {
+          setLocalSeatingAudit(result.audit);
+          setAuditNowTick(Date.now());
+        }
+
+        const sigNow = computeSeatingSignature(
+          datasetStateRef.current.guests,
+          datasetStateRef.current.tables
         );
         const changedMidFlight = sigNow !== sigAtStart;
 
@@ -11631,7 +11887,13 @@ function WeddingApp({
             errorDetail: null,
           });
           if (source === "manual") {
-            notify("סידור ההושבה סונכרן עם iPlan ✓", { tone: "success" });
+            const issues = Number(result?.audit?.summary?.totalDiscrepancies) || 0;
+            notify(
+              result?.audit && issues > 0
+                ? `הסנכרון רץ, אך עדיין נותרו ${issues} פערים מול iPlan`
+                : "סידור ההושבה סונכרן ואומת מול iPlan ✓",
+              { tone: issues > 0 ? "error" : "success" }
+            );
           }
         } else {
           const errCode =
@@ -11673,15 +11935,20 @@ function WeddingApp({
     ]
   );
 
-  const handleManualSeatingPushSuccess = useCallback(() => {
-    const sigNow = JSON.stringify(
-      (datasetStateRef.current.tables || []).map((t) => [t.id, t.name, t.guestIds || []])
+  const handleManualSeatingPushSuccess = useCallback((audit = null) => {
+    const sigNow = computeSeatingSignature(
+      datasetStateRef.current.guests,
+      datasetStateRef.current.tables
     );
     seatingBaselineSigRef.current = sigNow;
     seatingDirtyRef.current = false;
     if (seatingAutoTimerRef.current) {
       clearTimeout(seatingAutoTimerRef.current);
       seatingAutoTimerRef.current = null;
+    }
+    if (audit) {
+      setLocalSeatingAudit(audit);
+      setAuditNowTick(Date.now());
     }
     setLocalSeatingSyncState({
       syncing: false,
@@ -11690,6 +11957,12 @@ function WeddingApp({
       error: null,
       errorDetail: null,
     });
+  }, []);
+
+  const handleSeatingAuditCaptured = useCallback((audit) => {
+    if (!audit) return;
+    setLocalSeatingAudit(audit);
+    setAuditNowTick(Date.now());
   }, []);
 
   useEffect(() => {
@@ -11753,6 +12026,82 @@ function WeddingApp({
       errorDetail,
     };
   }, [localSeatingSyncState, iplanSnapshot?.seatingSync]);
+
+  const seatingParityView = useMemo(() => {
+    const remoteAudit = iplanSnapshot?.seatingAudit || null;
+    const localTime = localSeatingAudit?.checkedAt ? new Date(localSeatingAudit.checkedAt).getTime() : 0;
+    const remoteTime = remoteAudit?.checkedAt ? new Date(remoteAudit.checkedAt).getTime() : 0;
+    const audit =
+      localTime >= remoteTime && localSeatingAudit
+        ? localSeatingAudit
+        : remoteAudit || localSeatingAudit || null;
+    const error =
+      localSeatingSyncState.error ??
+      (localTime > remoteTime ? null : remoteAudit?.error || null);
+    const signatureMatches = Boolean(
+      audit?.tablesSignature && audit.tablesSignature === seatingSignature
+    );
+    const checkedMs = audit?.checkedAt ? new Date(audit.checkedAt).getTime() : 0;
+    const isStale = !checkedMs || auditNowTick - checkedMs > 15 * 60_000;
+    const hasDrift = Boolean(audit?.summary && audit.summary.totalDiscrepancies > 0);
+    const verifiedExact = Boolean(
+      audit?.summary && audit.exactMatch && signatureMatches && !isStale && !error
+    );
+    const tableAuditByNum = new Map();
+    for (const t of audit?.tableSummaries || []) {
+      tableAuditByNum.set(Number(t.tableNum), t);
+    }
+    return {
+      audit,
+      error,
+      verifying: verifyingSeating,
+      signatureMatches,
+      isStale,
+      hasDrift,
+      verifiedExact,
+      tableAuditByNum,
+    };
+  }, [
+    iplanSnapshot?.seatingAudit,
+    localSeatingAudit,
+    localSeatingSyncState.error,
+    seatingSignature,
+    auditNowTick,
+    verifyingSeating,
+  ]);
+
+  const seatingAuditRef = useRef(null);
+  useEffect(() => {
+    seatingAuditRef.current = seatingParityView.audit;
+  }, [seatingParityView.audit]);
+
+  // Continuous background verification while the Seating screen is open (Server cron covers 24/7 PC-off).
+  useEffect(() => {
+    if (!seatingAutoAllowed || active !== "seating") return undefined;
+    if (cloudEnabled && !cloudReady) return undefined;
+
+    const tick = setInterval(() => setAuditNowTick(Date.now()), 60_000);
+
+    const checkIfDue = (src, maxAgeMs) => {
+      if (document.visibilityState === "hidden") return;
+      if (seatingDirtyRef.current || seatingSyncingRef.current || seatingVerifyingRef.current) return;
+      const lastMs = seatingAuditRef.current?.checkedAt
+        ? new Date(seatingAuditRef.current.checkedAt).getTime()
+        : 0;
+      if (!lastMs || Date.now() - lastMs > maxAgeMs) {
+        runSeatingAuditOnly(src);
+      }
+    };
+
+    const initialTimer = setTimeout(() => checkIfDue("tab-open", 2 * 60_000), 1500);
+    const pollTimer = setInterval(() => checkIfDue("poll", 2.5 * 60_000), 3 * 60_000);
+
+    return () => {
+      clearInterval(tick);
+      clearTimeout(initialTimer);
+      clearInterval(pollTimer);
+    };
+  }, [seatingAutoAllowed, active, cloudEnabled, cloudReady, runSeatingAuditOnly]);
 
   const cloudReadyRef = useRef(false);
   const settingsReadyRef = useRef(false);
@@ -13051,6 +13400,7 @@ function WeddingApp({
         onCreateWedding={onCreateWedding}
         onOpenMembers={() => setMembersOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
+        seatingAlert={Boolean(seatingAutoAllowed && ((seatingParityView.hasDrift && seatingParityView.signatureMatches) || seatingParityView.error))}
       />
       <MobileTabBar
         active={active}
@@ -13058,6 +13408,7 @@ function WeddingApp({
         onChange={goTo}
         onOpenMenu={() => setSidebarOpen(true)}
         menuOpen={sidebarOpen}
+        seatingAlert={Boolean(seatingAutoAllowed && ((seatingParityView.hasDrift && seatingParityView.signatureMatches) || seatingParityView.error))}
       />
 
       {/*  `overflow-x-clip` ולא `overflow-x-hidden`: שניהם חותכים גלישה
@@ -13433,8 +13784,12 @@ function WeddingApp({
                 iplanExtensionAvailable={iplanExtensionAvailable}
                 iplanSeatingPushCapable={iplanSeatingPushCapable}
                 seatingAutoStatus={seatingAutoStatus}
+                seatingParityView={seatingParityView}
+                currentSeatingSignature={seatingSignature}
                 onSyncSeatingNow={() => runAutoSeatingSync("manual")}
+                onVerifySeatingNow={() => runSeatingAuditOnly("verify")}
                 onSeatingPushSuccess={handleManualSeatingPushSuccess}
+                onSeatingAuditCaptured={handleSeatingAuditCaptured}
               />
             </CategoriesContext.Provider>
           )}

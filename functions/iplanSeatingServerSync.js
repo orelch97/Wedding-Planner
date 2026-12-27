@@ -181,7 +181,7 @@ async function readIplanSeatingStateServer({
   // 3. Current seating assignments across all pages (filter_rsvp_status=all)
   const seatings = [];
   const seenSeatingIds = new Set();
-  for (let page = 1; page <= 30; page++) {
+  for (let page = 1; page <= 60; page++) {
     const sRes = await fetchIplan({
       url: `${base}/sketch/filter_invitations?utf8=%E2%9C%93&filter_free_text=&page=${page}&filter_side=&filter_group=&filter_rsvp_status=all`,
       cookieJar,
@@ -207,12 +207,38 @@ async function readIplanSeatingStateServer({
     await sleepImpl(180);
   }
 
+  // 4. Ground-truth table_popup fetch for every occupied table so zero seated guests can hide.
+  const occupiedTables = tables.filter((t) => Number(t.seatedCount) > 0).slice(0, 50);
+  const tablePopups = [];
+  for (let i = 0; i < occupiedTables.length; i++) {
+    const tbl = occupiedTables[i];
+    const pRes = await fetchIplan({
+      url: `${base}/sketch/tables/${encodeURIComponent(tbl.tableId)}/table_popup?_=${Date.now()}`,
+      cookieJar,
+      headers: xhrHeaders,
+      referer: sketchUrl,
+      fetchImpl,
+      sleepImpl,
+    });
+    const pText = await pRes.text();
+    if (looksLikeCloudflareChallenge(pRes.status, pText, pRes)) throw cloudflareBlocked();
+    if (!pRes.ok) throw new Error(`iPlan table_popup for table ${tbl.num} failed (${pRes.status}).`);
+    const parsedPopup = parsers.parseTablePopupResponse(pText);
+    tablePopups.push({
+      tableNum: Number(tbl.num),
+      tableId: String(tbl.tableId),
+      seatedCount: Number(tbl.seatedCount) || 0,
+      seatedGuests: parsedPopup.seatedGuests || [],
+    });
+    if (i + 1 < occupiedTables.length) await sleepImpl(100);
+  }
+
   return {
     cookieJar,
     csrfToken,
     base,
     sketchUrl,
-    iplanState: { tables, gridInvitations, seatings },
+    iplanState: { tables, gridInvitations, seatings, tablePopups },
   };
 }
 
@@ -337,8 +363,9 @@ async function syncWeddingSeatingToIplan({
   fetchImpl = fetch,
   sleepImpl = defaultSleep,
   opDelayMs = 900,
+  verifyOnly = false,
 }) {
-  const [{ reconcileSeatingPush }, { ENTITIES }] = await Promise.all([
+  const [{ reconcileSeatingPush, auditSeatingParity }, { ENTITIES }] = await Promise.all([
     import("./shared/iplanSeatingPush.js"),
     import("./shared/entityMap.js"),
   ]);
@@ -364,6 +391,8 @@ async function syncWeddingSeatingToIplan({
     return {
       ok: true,
       noop: true,
+      verifyOnly: Boolean(verifyOnly),
+      audit: null,
       appliedCount: 0,
       assignCount: 0,
       moveCount: 0,
@@ -382,6 +411,26 @@ async function syncWeddingSeatingToIplan({
     sleepImpl,
   });
 
+  const getRefreshedCookie = () =>
+    cookieJar.current !== cookieJar.initial ? cookieJar.current : null;
+
+  if (verifyOnly) {
+    const audit = auditSeatingParity({ guests, tables, iplanState });
+    return {
+      ok: true,
+      verifyOnly: true,
+      audit,
+      appliedCount: 0,
+      assignCount: 0,
+      moveCount: 0,
+      removeCount: 0,
+      unchangedCount: audit.summary.matchedRecords,
+      skippedCount: audit.summary.unverifiableCount,
+      remainingCount: audit.summary.fixableCount,
+      refreshedCookie: getRefreshedCookie(),
+    };
+  }
+
   const plan = reconcileSeatingPush({
     guests,
     tables,
@@ -389,14 +438,13 @@ async function syncWeddingSeatingToIplan({
     includeRemovals: true,
   });
 
-  const getRefreshedCookie = () =>
-    cookieJar.current !== cookieJar.initial ? cookieJar.current : null;
-
   if (plan.capacityWarnings.length > 0) {
+    const audit = auditSeatingParity({ guests, tables, iplanState });
     return {
       ok: false,
       error: "capacity_overflow",
       capacityWarnings: plan.capacityWarnings,
+      audit,
       appliedCount: 0,
       assignCount: 0,
       moveCount: 0,
@@ -409,8 +457,10 @@ async function syncWeddingSeatingToIplan({
   }
 
   if (plan.operations.length === 0) {
+    const audit = auditSeatingParity({ guests, tables, iplanState });
     return {
       ok: true,
+      audit,
       appliedCount: 0,
       assignCount: 0,
       moveCount: 0,
@@ -516,11 +566,32 @@ async function syncWeddingSeatingToIplan({
     sleepImpl,
   }).catch(() => {});
 
+  // Re-read live iPlan state after writes to produce a true post-write parity audit.
+  let audit = null;
+  try {
+    const postRead = await readIplanSeatingStateServer({
+      cookie: cookieJar.current,
+      eventId,
+      fetchImpl,
+      sleepImpl,
+    });
+    if (postRead.cookieJar.current && postRead.cookieJar.current !== postRead.cookieJar.initial) {
+      cookieJar.current = postRead.cookieJar.current;
+    }
+    audit = auditSeatingParity({ guests, tables, iplanState: postRead.iplanState });
+  } catch (err) {
+    if (err?.code === "session_expired" || err?.code === "cloudflare_blocked") {
+      err.refreshedCookie = getRefreshedCookie();
+      throw err;
+    }
+  }
+
   const appliedCount = assignCount + moveCount + removeCount;
   return {
     ok: failedCount === 0,
     error: failedCount > 0 ? "partial_failure" : null,
     firstError,
+    audit,
     appliedCount,
     assignCount,
     moveCount,

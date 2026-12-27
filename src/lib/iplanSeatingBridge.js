@@ -1,4 +1,4 @@
-import { reconcileSeatingPush } from "./iplanSeatingPush.js";
+import { auditSeatingParity, reconcileSeatingPush } from "./iplanSeatingPush.js";
 
 export const SERIAL_DELAY_MS = 1400;
 
@@ -91,6 +91,31 @@ export function requestIplanSeatingState() {
 }
 
 /**
+ * Read-only parity audit via the local Chrome extension (ZERO writes to iPlan).
+ */
+export async function verifySeatingViaExtension({ guests = [], tables = [] } = {}) {
+  const state = await requestIplanSeatingState();
+  if (!state?.ok) {
+    return {
+      ok: false,
+      error: state?.code || "read_failed",
+      message: state?.error || "",
+      audit: null,
+      source: "extension-verify",
+    };
+  }
+  const checkedAt = new Date().toISOString();
+  const audit = {
+    ...auditSeatingParity({ guests, tables, iplanState: state }),
+    checkedAt,
+    lastAttemptAt: checkedAt,
+    source: "extension-verify",
+    error: null,
+  };
+  return { ok: true, verifyOnly: true, audit, source: "extension-verify" };
+}
+
+/**
  * Quiet background push via the local Chrome extension (used automatically on desktop
  * when Cloud Functions are unavailable/local-dev or when server session needs refresh).
  */
@@ -99,18 +124,35 @@ export async function pushSeatingViaExtension({ guests = [], tables = [] } = {})
   autoPushInFlight = (async () => {
     const state = await requestIplanSeatingState();
     if (!state?.ok) {
-      return { ok: false, error: state?.code || "read_failed", message: state?.error || "" };
+      return { ok: false, error: state?.code || "read_failed", message: state?.error || "", audit: null };
     }
     const plan = reconcileSeatingPush({ guests, tables, iplanState: state, includeRemovals: true });
     if (plan.capacityWarnings.length > 0) {
+      const checkedAt = new Date().toISOString();
+      const audit = {
+        ...auditSeatingParity({ guests, tables, iplanState: state }),
+        checkedAt,
+        lastAttemptAt: checkedAt,
+        source: "extension-auto",
+        error: null,
+      };
       return {
         ok: false,
         error: "capacity_overflow",
+        audit,
         remainingCount: plan.stats.totalOperations,
       };
     }
     if (plan.operations.length === 0) {
-      return { ok: true, appliedCount: 0, remainingCount: 0, source: "extension-auto" };
+      const checkedAt = new Date().toISOString();
+      const audit = {
+        ...auditSeatingParity({ guests, tables, iplanState: state }),
+        checkedAt,
+        lastAttemptAt: checkedAt,
+        source: "extension-auto",
+        error: null,
+      };
+      return { ok: true, audit, appliedCount: 0, remainingCount: 0, source: "extension-auto" };
     }
     let appliedCount = 0;
     let failedCount = 0;
@@ -128,6 +170,7 @@ export async function pushSeatingViaExtension({ guests = [], tables = [] } = {})
             ok: false,
             error: execRes.code === "SESSION_EXPIRED" ? "session_expired" : "no_iplan_tab",
             firstError,
+            audit: null,
             appliedCount,
             remainingCount: plan.operations.length - appliedCount,
           };
@@ -138,10 +181,23 @@ export async function pushSeatingViaExtension({ guests = [], tables = [] } = {})
       }
     }
     await sendSeatingRequest("REFRESH_STATS", {}, 15_000);
+    const fresh = await requestIplanSeatingState();
+    let audit = null;
+    if (fresh?.ok) {
+      const checkedAt = new Date().toISOString();
+      audit = {
+        ...auditSeatingParity({ guests, tables, iplanState: fresh }),
+        checkedAt,
+        lastAttemptAt: checkedAt,
+        source: "extension-auto",
+        error: null,
+      };
+    }
     return {
       ok: failedCount === 0,
       error: failedCount > 0 ? "partial_failure" : null,
       firstError,
+      audit,
       appliedCount,
       remainingCount: failedCount,
       source: "extension-auto",

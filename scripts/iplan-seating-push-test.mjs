@@ -4,6 +4,8 @@ import vm from "node:vm";
 import {
   extractTableNumber,
   reconcileSeatingPush,
+  auditSeatingParity,
+  computeSeatingSignature,
   formatSeatingOpLabel,
 } from "../src/lib/iplanSeatingPush.js";
 
@@ -346,6 +348,247 @@ check("reconcileSeatingPush emits move for unsplitted invitation with leftover u
   assert.equal(plan.operations[0].fromTableNum, 5);
   assert.equal(plan.operations[0].fromTableSeatingId, "ts_cur");
   assert.equal(plan.operations[0].toTableNum, 6);
+});
+
+check("computeSeatingSignature is deterministic, order-independent, and sensitive to seats/assignments", () => {
+  const guests = [
+    { id: 1, name: "אורח א", phone: "050-1111111", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    { id: 2, name: "אורח ב", phone: "050-2222222", seats: 3, rsvp: "confirmed", attendingCount: 3 },
+  ];
+  const tA = [
+    { id: 10, name: "שולחן 5", guestIds: [1, 2] },
+    { id: 11, name: "שולחן 6", guestIds: [] },
+  ];
+  const tReordered = [
+    { id: 11, name: "שולחן 6", guestIds: [] },
+    { id: 10, name: "שולחן 5", guestIds: [2, 1] },
+  ];
+  const sigA = computeSeatingSignature(guests, tA);
+  assert.ok(sigA.startsWith("v1:"), "signature should start with v1:");
+  assert.equal(sigA, computeSeatingSignature(guests, tReordered), "signature must be order-independent");
+
+  const tMoved = [
+    { id: 10, name: "שולחן 5", guestIds: [1] },
+    { id: 11, name: "שולחן 6", guestIds: [2] },
+  ];
+  assert.notEqual(sigA, computeSeatingSignature(guests, tMoved), "signature must change on move");
+
+  const gSeatsChanged = [
+    { ...guests[0], attendingCount: 4 },
+    guests[1],
+  ];
+  assert.notEqual(sigA, computeSeatingSignature(gSeatsChanged, tA), "signature must change on attendingCount change");
+});
+
+check("auditSeatingParity confirms 100% exact match across tables, records, and seats", () => {
+  const guests = [
+    { id: 1, name: "זוג א", phone: "050-1111111", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    { id: 2, name: "משפחה ב", phone: "050-2222222", seats: 3, rsvp: "confirmed", attendingCount: 3 },
+  ];
+  const tables = [
+    { id: 1, name: "שולחן 5", subtitle: "חברים", guestIds: [1] },
+    { id: 2, name: "שולחן 6", subtitle: "משפחה", guestIds: [2] },
+  ];
+  const iplanState = {
+    tables: [
+      { num: 5, tableId: "t5", shapeId: "s5", seatsCount: 12, seatedCount: 2, name: "שולחן 5" },
+      { num: 6, tableId: "t6", shapeId: "s6", seatsCount: 12, seatedCount: 3, name: "שולחן 6" },
+    ],
+    gridInvitations: [
+      { invitationId: "inv1", name: "זוג א", invited: 2, phones: ["050-1111111"] },
+      { invitationId: "inv2", name: "משפחה ב", invited: 3, phones: ["050-2222222"] },
+    ],
+    seatings: [
+      { invitationId: "inv1", neededSeats: 2, seated: true, splitted: false, entries: [{ tableSeatingId: "ts1", seated: true, neededSeats: 2, tableNum: 5 }] },
+      { invitationId: "inv2", neededSeats: 3, seated: true, splitted: false, entries: [{ tableSeatingId: "ts2", seated: true, neededSeats: 3, tableNum: 6 }] },
+    ],
+  };
+
+  const audit = auditSeatingParity({ guests, tables, iplanState });
+  assert.equal(audit.exactMatch, true);
+  assert.equal(audit.status, "exact_match");
+  assert.equal(audit.summary.matchedRecords, 2);
+  assert.equal(audit.summary.matchedTables, 2);
+  assert.equal(audit.summary.totalCheckedTables, 2);
+  assert.equal(audit.summary.totalDiscrepancies, 0);
+  assert.equal(audit.summary.ourSeatedSeats, 5);
+  assert.equal(audit.summary.iplanSeatedSeats, 5);
+  assert.ok(audit.tableSummaries.every((t) => t.exactMatch === true));
+});
+
+check("auditSeatingParity flags all 5 discrepancy types with zero silent skips and accurate per-table counts", () => {
+  const guests = [
+    { id: 1, name: "תואם נקי", phone: "050-1000001", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    { id: 2, name: "חסר באיפלאן", phone: "050-1000002", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    { id: 3, name: "שולחן שגוי", phone: "050-1000003", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    { id: 4, name: "הפרש כיסאות", phone: "050-1000004", seats: 3, rsvp: "confirmed", attendingCount: 3 },
+    { id: 5, name: "ללא התאמה", phone: "050-1000005", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    { id: 6, name: "לא משובץ אצלנו", phone: "050-1000006", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+  ];
+  const tables = [
+    { id: 1, name: "שולחן 5", guestIds: [1] }, // completely clean!
+    { id: 2, name: "שולחן 6", guestIds: [2, 3, 4, 5] }, // has missing, wrong_table, seat_mismatch, unverifiable
+    { id: 3, name: "שולחן 7", guestIds: [] }, // has wrong_table arrival + extra matched + extra unmatched + splitted
+  ];
+  const iplanState = {
+    tables: [
+      { num: 5, tableId: "t5", shapeId: "s5", seatsCount: 12, seatedCount: 2, name: "שולחן 5" },
+      { num: 6, tableId: "t6", shapeId: "s6", seatsCount: 12, seatedCount: 2, name: "שולחן 6" },
+      { num: 7, tableId: "t7", shapeId: "s7", seatsCount: 12, seatedCount: 8, name: "שולחן 7" },
+    ],
+    gridInvitations: [
+      { invitationId: "i1", name: "תואם נקי", invited: 2, phones: ["050-1000001"] },
+      { invitationId: "i2", name: "חסר באיפלאן", invited: 2, phones: ["050-1000002"] },
+      { invitationId: "i3", name: "שולחן שגוי", invited: 2, phones: ["050-1000003"] },
+      { invitationId: "i4", name: "הפרש כיסאות", invited: 2, phones: ["050-1000004"] },
+      { invitationId: "i6", name: "לא משובץ אצלנו", invited: 2, phones: ["050-1000006"] },
+      { invitationId: "i_only", name: "רק באיפלאן", invited: 2, phones: ["050-9999998"] },
+      { invitationId: "i_split", name: "מפוצל באיפלאן", invited: 4, phones: ["050-9999997"] },
+    ],
+    seatings: [
+      { invitationId: "i1", neededSeats: 2, seated: true, splitted: false, entries: [{ tableSeatingId: "ts1", seated: true, neededSeats: 2, tableNum: 5 }] },
+      { invitationId: "i2", neededSeats: 2, seated: false, splitted: false, entries: [] },
+      { invitationId: "i3", neededSeats: 2, seated: true, splitted: false, entries: [{ tableSeatingId: "ts3", seated: true, neededSeats: 2, tableNum: 7 }] },
+      { invitationId: "i4", neededSeats: 2, seated: true, splitted: false, entries: [{ tableSeatingId: "ts4", seated: true, neededSeats: 2, tableNum: 6 }] },
+      { invitationId: "i6", neededSeats: 2, seated: true, splitted: false, entries: [{ tableSeatingId: "ts6", seated: true, neededSeats: 2, tableNum: 7 }] },
+      { invitationId: "i_only", neededSeats: 2, seated: true, splitted: false, entries: [{ tableSeatingId: "ts_o", seated: true, neededSeats: 2, tableNum: 7 }] },
+      {
+        invitationId: "i_split",
+        neededSeats: 4,
+        seated: true,
+        splitted: true,
+        entries: [
+          { tableSeatingId: "ts_s1", seated: true, neededSeats: 2, tableNum: 7 },
+          { tableSeatingId: "ts_s2", seated: true, neededSeats: 2, tableNum: 8 },
+        ],
+      },
+    ],
+  };
+
+  const audit = auditSeatingParity({ guests, tables, iplanState });
+  assert.equal(audit.exactMatch, false);
+  assert.equal(audit.status, "drift");
+  assert.equal(audit.summary.matchedRecords, 1);
+  assert.equal(audit.summary.missingCount, 1);
+  assert.equal(audit.summary.wrongTableCount, 1);
+  assert.equal(audit.summary.extraCount, 2); // i6 + i_only
+  assert.equal(audit.summary.seatMismatchCount, 1); // i4: 3 vs 2
+  assert.equal(audit.summary.unverifiableCount, 2); // guest 5 unmatched + i_split unmatched splitted
+  assert.equal(audit.summary.totalDiscrepancies, 7);
+  assert.equal(audit.summary.fixableCount, 4);
+
+  const byNum = Object.fromEntries(audit.tableSummaries.map((t) => [t.tableNum, t]));
+  assert.equal(byNum[5].exactMatch, true, "Table 5 should be clean");
+  assert.equal(byNum[5].issueCount, 0);
+  assert.equal(byNum[6].exactMatch, false, "Table 6 should flag issues");
+  assert.equal(byNum[6].issueCount, 4); // missing(2), wrong(3), seat_mismatch(4), unverifiable(5)
+  assert.equal(byNum[7].exactMatch, false, "Table 7 should flag issues");
+  assert.equal(byNum[7].issueCount, 4); // wrong(3), extra(6), extra(i_only), splitted(i_split)
+  assert.equal(byNum[8].exactMatch, false, "Table 8 from splitted invitation must not be green");
+});
+
+check("parseTablePopupResponse handles reversed attribute order (data-id before class)", () => {
+  const popupJs = `
+    $('popup').html("<h4>שולחן <span class='num'>#5</span></h4><div data-id='901' class='table_seating'><td class='guests'><span class='count'>1</span></td><td class='title'>אורח פופאפ</td><a data-href='/he-IL/client/events/284821/invitations/5001/table_seatings/901/remove_from_table?table_id=905'></a></div>");
+  `;
+  const popup = parsers.parseTablePopupResponse(popupJs);
+  assert.equal(popup.tableNum, 5);
+  assert.equal(popup.seatedGuests.length, 1);
+  assert.equal(popup.seatedGuests[0].invitationId, "5001");
+  assert.equal(popup.seatedGuests[0].tableSeatingId, "901");
+  assert.equal(popup.seatedGuests[0].seats, 1);
+  assert.equal(popup.seatedGuests[0].name, "אורח פופאפ");
+});
+
+check("tablePopups catches guest seated in iPlan even when missing from filter_invitations & grid_api", () => {
+  const guests = [
+    { id: 1, name: "זוג א", phone: "050-1111111", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+  ];
+  const tables = [
+    { id: 1, name: "שולחן 5", type: "standard", guestIds: [1] },
+  ];
+  const iplanState = {
+    tables: [
+      { num: 5, tableId: "t5", shapeId: "s5", seatsCount: 12, seatedCount: 3, name: "שולחן 5" },
+    ],
+    gridInvitations: [
+      { invitationId: "inv1", name: "זוג א", invited: 2, phones: ["050-1111111"] },
+    ],
+    seatings: [
+      { invitationId: "inv1", neededSeats: 2, seated: true, splitted: false, entries: [{ tableSeatingId: "ts1", seated: true, neededSeats: 2, tableNum: 5 }] },
+    ],
+    tablePopups: [
+      {
+        tableNum: 5,
+        tableId: "t5",
+        seatedCount: 3,
+        seatedGuests: [
+          { invitationId: "inv1", tableSeatingId: "ts1", seats: 2, name: "זוג א" },
+          { invitationId: "inv_hidden", tableSeatingId: "ts_hidden", seats: 1, name: "אורחת נסתרת" },
+        ],
+      },
+    ],
+  };
+
+  const audit = auditSeatingParity({ guests, tables, iplanState });
+  assert.equal(audit.exactMatch, false);
+  assert.equal(audit.summary.extraCount, 1);
+  const extra = audit.discrepancies.find((d) => d.kind === "extra_in_iplan");
+  assert.ok(extra);
+  assert.equal(extra.iplanName, "אורחת נסתרת");
+  assert.equal(extra.iplanTableNum, 5);
+  assert.equal(extra.iplanSeats, 1);
+  // Checksum 3 === 2 + 1 so no bogus table_total_mismatch
+  assert.equal(audit.discrepancies.filter((d) => d.kind === "table_total_mismatch").length, 0);
+
+  const plan = reconcileSeatingPush({ guests, tables, iplanState, includeRemovals: true });
+  assert.equal(plan.stats.removeCount, 1);
+  assert.equal(plan.operations[0].invitationId, "inv_hidden");
+  assert.equal(plan.operations[0].fromTableSeatingId, "ts_hidden");
+});
+
+check("auditSeatingParity catches unconfirmed, duplicate seating/tableNum, capacity mismatch, sketch total mismatch, dangling ID, and 0 seats", () => {
+  const guests = [
+    { id: 1, name: "לא מאושר", phone: "050-1000001", seats: 2, rsvp: "pending", attendingCount: 0 },
+    { id: 2, name: "אורח כפול", phone: "050-1000002", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    { id: 3, name: "אפס כיסאות", phone: "050-1000003", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+  ];
+  const tables = [
+    { id: 1, name: "שולחן 5", type: "standard", guestIds: [1, 2, 999] }, // dangling 999 + unconfirmed 1 + dup 2
+    { id: 2, name: "שולחן 6", type: "knight", guestIds: [2, 3] }, // knight(24) vs iPlan(12) + dup 2
+    { id: 3, name: "שולחן 6 (כפול)", type: "standard", guestIds: [] }, // duplicate table number 6
+  ];
+  const iplanState = {
+    tables: [
+      { num: 5, tableId: "t5", shapeId: "s5", seatsCount: 12, seatedCount: 6, name: "שולחן 5" }, // sketch says 6, parsed is 4 -> table_total_mismatch!
+      { num: 6, tableId: "t6", shapeId: "s6", seatsCount: 12, seatedCount: 0, name: "שולחן 6" }, // 0 vs 0
+    ],
+    gridInvitations: [
+      { invitationId: "i1", name: "לא מאושר", invited: 2, phones: ["050-1000001"] },
+      { invitationId: "i2", name: "אורח כפול", invited: 2, phones: ["050-1000002"] },
+      { invitationId: "i3", name: "אפס כיסאות", invited: 0, phones: ["050-1000003"] },
+    ],
+    seatings: [
+      { invitationId: "i1", neededSeats: 2, seated: true, splitted: false, entries: [{ tableSeatingId: "ts1", seated: true, neededSeats: 2, tableNum: 5 }] },
+      { invitationId: "i2", neededSeats: 2, seated: true, splitted: false, entries: [{ tableSeatingId: "ts2", seated: true, neededSeats: 2, tableNum: 5 }] },
+      { invitationId: "i3", neededSeats: 0, seated: true, splitted: false, entries: [{ tableSeatingId: "ts3", seated: true, neededSeats: 0, tableNum: 6 }] },
+    ],
+  };
+
+  const audit = auditSeatingParity({ guests, tables, iplanState });
+  assert.equal(audit.exactMatch, false);
+  const kinds = new Set(audit.discrepancies.map((d) => d.kind));
+  assert.ok(kinds.has("unconfirmed_seated"), "must flag unconfirmed_seated");
+  assert.ok(kinds.has("duplicate_our_seating"), "must flag duplicate_our_seating");
+  assert.ok(kinds.has("duplicate_table_number"), "must flag duplicate_table_number");
+  assert.ok(kinds.has("table_capacity_mismatch"), "must flag table_capacity_mismatch");
+  assert.ok(kinds.has("table_total_mismatch"), "must flag table_total_mismatch");
+  assert.ok(kinds.has("seat_mismatch"), "must flag seat_mismatch for neededSeats=0 vs 2");
+  assert.ok(
+    audit.discrepancies.some((d) => d.kind === "unverifiable" && d.reason === "dangling_guest_id"),
+    "must flag dangling_guest_id"
+  );
+  assert.ok(audit.summary.otherIssueCount >= 5);
 });
 
 console.log(`\niPlan seating push checks: ${passed} passed, ${failed} failed\n`);

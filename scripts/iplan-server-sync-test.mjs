@@ -124,7 +124,7 @@ await seatSessionRef.set({ cookie: "seat_cookie_1", eventId: "284821", expired: 
 const mockIplanSeating = { inv1: null, inv2: 6, inv3: 6 };
 const seatingWrites = [];
 
-function buildMockSeatingFetch({ cfBlock = false, rotateCookie = false, rejectPlainSeat = false } = {}) {
+function buildMockSeatingFetch({ cfBlock = false, rotateCookie = false, rejectPlainSeat = false, hiddenPopupGuest = null } = {}) {
   return async (url, init = {}) => {
     const u = String(url);
     if (cfBlock) {
@@ -142,7 +142,9 @@ function buildMockSeatingFetch({ cfBlock = false, rotateCookie = false, rejectPl
     const setCookie = rotateCookie ? ["_production_iplan_app_session=seat_cookie_2; path=/; HttpOnly"] : [];
 
     if (u.endsWith("/sketch")) {
-      const countAt = (n) => Object.values(mockIplanSeating).filter((v) => v === n).length * 2;
+      const countAt = (n) =>
+        Object.values(mockIplanSeating).filter((v) => v === n).length * 2 +
+        (hiddenPopupGuest && hiddenPopupGuest.tableNum === n ? hiddenPopupGuest.seats : 0);
       const html = `
         <html><head><meta name="csrf-token" content="seat_csrf_1" /></head><body>
         <g class="sketch_shape" data-init_model="{&quot;id&quot;:&quot;s5&quot;,&quot;table_id&quot;:905,&quot;table&quot;:{&quot;id&quot;:905,&quot;num&quot;:5,&quot;seats_count&quot;:12,&quot;seated_total_guests_count&quot;:${countAt(5)}}}"></g>
@@ -202,6 +204,27 @@ function buildMockSeatingFetch({ cfBlock = false, rotateCookie = false, rejectPl
       return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => js };
     }
 
+    if (u.includes("/sketch/tables/") && u.includes("/table_popup")) {
+      const tMatch = u.match(/\/sketch\/tables\/(\d+)\/table_popup/);
+      const tblNum = tMatch && tMatch[1] === "905" ? 5 : 6;
+      const keyToId = { inv1: "7001", inv2: "7002", inv3: "7003" };
+      const keyToTsId = { inv1: "8001", inv2: "8002", inv3: "8003" };
+      const rows = Object.entries(mockIplanSeating)
+        .filter(([, tbl]) => tbl === tblNum)
+        .map(([key]) => {
+          const id = keyToId[key];
+          const tsId = keyToTsId[key];
+          return `<div class='table_seating' data-id='${tsId}'><td class='guests'><span class='count'>2</span></td><div class='title'>${key}</div><a data-href='/he-IL/client/events/284821/invitations/${id}/table_seatings/${tsId}/remove_from_table?table_id=${tblNum === 5 ? 905 : 906}'></a></div>`;
+        });
+      if (hiddenPopupGuest && hiddenPopupGuest.tableNum === tblNum) {
+        rows.push(
+          `<div data-id='9901' class='table_seating'><td class='guests'><span class='count'>${hiddenPopupGuest.seats}</span></td><div class='title'>${hiddenPopupGuest.name}</div><a data-href='/he-IL/client/events/284821/invitations/7999/table_seatings/9901/remove_from_table?table_id=${tblNum === 5 ? 905 : 906}'></a></div>`
+        );
+      }
+      const js = `$('popup').html("<h4>שולחן <span class='num'>#${tblNum}</span></h4>${rows.join("")}");`;
+      return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => js };
+    }
+
     if (u.includes("/sketch/refresh_stats")) {
       return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => "" };
     }
@@ -235,6 +258,40 @@ check(
   "seatingSync status written to iplan/snapshot",
   seatSnap.get("seatingSync")?.ok === true && seatSnap.get("seatingSync")?.appliedCount === 3
 );
+check(
+  "post-write parity audit saved to iplan/snapshot with exactMatch=true",
+  seatSnap.get("seatingAudit")?.exactMatch === true &&
+    seatSnap.get("seatingAudit")?.summary?.matchedRecords === 2 &&
+    seatSnap.get("seatingAudit")?.summary?.totalDiscrepancies === 0 &&
+    String(seatSnap.get("seatingAudit")?.tablesSignature || "").startsWith("v1:")
+);
+
+// 1b. verifyOnly=true performs ZERO writes and detects manual drift in iPlan!
+mockIplanSeating.inv2 = 6; // Simulate external manual change in iPlan (should be on table 5)
+seatingWrites.length = 0;
+const verifyRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch(),
+  source: "verify",
+  verifyOnly: true,
+});
+check(
+  "verifyOnly detects external iPlan drift with ZERO write requests",
+  verifyRes.ok === true &&
+    verifyRes.verifyOnly === true &&
+    seatingWrites.length === 0 &&
+    verifyRes.audit?.exactMatch === false &&
+    verifyRes.audit?.summary?.wrongTableCount === 1
+);
+const driftSnap = await seatWedding.collection("iplan").doc("snapshot").get();
+check(
+  "verifyOnly persists drift audit to Firestore without overwriting seatingSync",
+  driftSnap.get("seatingAudit")?.exactMatch === false &&
+    driftSnap.get("seatingAudit")?.summary?.wrongTableCount === 1 &&
+    driftSnap.get("seatingSync")?.appliedCount === 3
+);
+// Restore inv2 for subsequent idempotency check
+mockIplanSeating.inv2 = 5;
 
 // 2. Idempotency: second run does 0 writes
 seatingWrites.length = 0;
@@ -243,6 +300,39 @@ seatRes = await runIplanSeatingServerSync(env, seatWeddingId, {
   fetchImpl: buildMockSeatingFetch(),
 });
 check("second seating sync run is a clean no-op", seatRes.ok === true && seatRes.appliedCount === 0 && seatingWrites.length === 0);
+
+// 2b. seat_mismatch detected when Firestore attendingCount differs from iPlan needed_seats
+await seatWedding.collection("guests").doc("1").update({ attendingCount: 4 });
+const mismatchRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch(),
+  source: "verify",
+  verifyOnly: true,
+});
+check(
+  "verifyOnly detects seat_mismatch when attendingCount differs from iPlan",
+  mismatchRes.ok === true &&
+    mismatchRes.audit?.exactMatch === false &&
+    mismatchRes.audit?.summary?.seatMismatchCount === 1
+);
+await seatWedding.collection("guests").doc("1").update({ attendingCount: 2 });
+
+// 2c. Hidden guest present ONLY in table_popup (absent from filter_invitations) is caught by verifyOnly!
+const hiddenPopupRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch({
+    hiddenPopupGuest: { tableNum: 5, seats: 1, name: "אורחת נסתרת" },
+  }),
+  source: "verify",
+  verifyOnly: true,
+});
+check(
+  "verifyOnly catches hidden table_popup-only guest as extra_in_iplan",
+  hiddenPopupRes.ok === true &&
+    hiddenPopupRes.audit?.exactMatch === false &&
+    hiddenPopupRes.audit?.summary?.extraCount === 1 &&
+    hiddenPopupRes.audit?.discrepancies?.some((d) => d.kind === "extra_in_iplan" && d.iplanName === "אורחת נסתרת" && d.iplanTableNum === 5)
+);
 
 // 3. Whole-table soft-delete (`deletedAt`) in Firestore removes ALL seated guests from Table 5 in iPlan!
 await seatWedding.collection("tables").doc("10").update({ deletedAt: new Date() });

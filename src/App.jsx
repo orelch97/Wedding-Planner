@@ -4785,8 +4785,8 @@ function CategoryManager({ open, onClose, categories, guests, onAdd, onRename, o
   );
 }
 
-/*  The couple decides which guest details they track: built-in suggestions can be hidden,
-    and their own yes/no or number fields are added. Shared with everyone on the wedding.  */
+/*  The couple decides which guest details they track: any field (built-in suggestion or their own
+    yes/no or number field) can be hidden or deleted and later restored. Shared with everyone on the wedding.  */
 function GuestFieldsManager({ open, onClose, config, onChange, guests }) {
   const [label, setLabel] = useState("");
   const [type, setType] = useState("bool");
@@ -4932,17 +4932,15 @@ function GuestFieldsManager({ open, onClose, config, onChange, guests }) {
                     <span className="sr-only">השדה {f.label}: </span>
                     {f.hidden ? "מוסתר" : "מוצג"}
                   </button>
-                  {!f.builtin && (
-                    <button
-                      type="button"
-                      onClick={() => remove(f)}
-                      aria-label={`מחיקת השדה ${f.label}`}
-                      title="מחיקת השדה"
-                      className="btn-icon-danger"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => remove(f)}
+                    aria-label={`מחיקת השדה ${f.label}`}
+                    title="מחיקת השדה"
+                    className="btn-icon-danger"
+                  >
+                    <Trash2 size={16} />
+                  </button>
                 </div>
               </li>
             ))}
@@ -4963,7 +4961,7 @@ function GuestFieldsManager({ open, onClose, config, onChange, guests }) {
                           notify("כבר יש שדה פעיל בשם הזה — שנו את שמו לפני השחזור", { tone: "error" });
                           return;
                         }
-                        if (customCount >= MAX_CUSTOM_GUEST_FIELDS) {
+                        if (!f.builtin && customCount >= MAX_CUSTOM_GUEST_FIELDS) {
                           notify(`אפשר להחזיק עד ${MAX_CUSTOM_GUEST_FIELDS} שדות משלכם — מחקו שדה אחר קודם`, { tone: "error" });
                           return;
                         }

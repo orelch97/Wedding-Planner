@@ -65,6 +65,13 @@ test("couples define their own guest fields and they flow through the list, filt
   await dialog.getByText(/שדות שנמחקו/).click();
   await dialog.getByRole("button", { name: "שחזור השדה מספר ילדים" }).click();
   await expect(dialog.getByRole("button", { name: "מחיקת השדה מספר ילדים" })).toBeVisible();
+  // Built-in suggestions can be deleted and restored too.
+  await dialog.getByRole("button", { name: "מחיקת השדה גלאט" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "מחיקת השדה" }).click();
+  await expect(dialog.getByRole("button", { name: "מחיקת השדה גלאט" })).toHaveCount(0);
+  await dialog.getByText(/שדות שנמחקו/).click();
+  await dialog.getByRole("button", { name: "שחזור השדה גלאט" }).click();
+  await expect(dialog.getByRole("button", { name: "מחיקת השדה גלאט" })).toBeVisible();
   await dialog.getByRole("button", { name: "סיום" }).click();
   await expect(dialog).toHaveCount(0);
 

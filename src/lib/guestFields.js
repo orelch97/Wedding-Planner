@@ -13,7 +13,7 @@ export const FIELD_LABEL_MAX = 30;
 
 const cleanLabel = (value) => String(value ?? "").replace(/\s+/g, " ").trim().slice(0, FIELD_LABEL_MAX);
 
-/** Always returns every built-in (in order) followed by valid custom fields; unknown shapes are dropped. */
+/** Always returns every built-in (in order, possibly marked deleted) followed by valid custom fields; unknown shapes are dropped. */
 export function normalizeGuestFields(stored) {
   const list = Array.isArray(stored?.fields) ? stored.fields : Array.isArray(stored) ? stored : [];
   const byKey = new Map();
@@ -24,7 +24,7 @@ export function normalizeGuestFields(stored) {
   }
   const builtins = BUILTIN_GUEST_FIELDS.map((def) => {
     const saved = byKey.get(def.key);
-    return { ...def, label: cleanLabel(saved?.label) || def.label, hidden: saved?.hidden === true };
+    return { ...def, label: cleanLabel(saved?.label) || def.label, hidden: saved?.hidden === true, deleted: saved?.deleted === true };
   });
   const custom = [];
   for (const raw of byKey.values()) {

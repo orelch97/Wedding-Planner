@@ -186,6 +186,7 @@ import {
   withGuestFieldValue,
   guestHasField,
 } from "./lib/guestFields";
+import { giftTrackingStarted, guestGiftStatus, giftTotals } from "./lib/giftStatus";
 import { summarizeDrinkPurchase } from "./lib/alcoholCalculator";
 import { readGuestRows, rowsToGuests, ImportError } from "./lib/guestImport";
 import { useAccessibleModal } from "./hooks/useAccessibleModal";
@@ -1959,6 +1960,35 @@ function CustomFieldControl({ guest, field, canEdit, onChange, withLabel = false
   );
 }
 
+const giftAmount = new Intl.NumberFormat("he-IL", { maximumFractionDigits: 0 });
+function giftDescription(g, status) {
+  if (status === "given") return `נתנו מתנה: ${fmt(Number(g.gift) || 0)}`;
+  if (status === "missing") return "אישרו הגעה ולא נתנו מתנה";
+  return "";
+}
+
+/*  Gift status as a pill: green with the amount once a gift is in, amber "לא נתנו" for a confirmed guest without one.  */
+function GiftBadge({ g, status }) {
+  if (!status) return null;
+  const given = status === "given";
+  const description = giftDescription(g, status);
+  return (
+    <span
+      role="img"
+      aria-label={description}
+      title={description}
+      data-testid="guest-gift-badge"
+      data-gift-status={status}
+      className={`inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 py-1 text-xs font-bold tabular-nums ring-1 ring-inset ${
+        given ? "bg-sage-50 text-sage-700 ring-sage-300" : "bg-amber-50 text-amber-800 ring-amber-300"
+      }`}
+    >
+      <Gift size={12} strokeWidth={2.75} aria-hidden="true" />
+      {given ? giftAmount.format(Number(g.gift) || 0) : "לא נתנו"}
+    </span>
+  );
+}
+
 const GUEST_TABLE_COLUMNS = [
   { key: "category", label: "קטגוריה" },
   { key: "mention", label: "אזכור / הערות" },
@@ -1992,6 +2022,7 @@ const GUEST_SUMMARY_CARD_OPTIONS = [
   { key: "unseated", label: "מאשרים שלא שובצו" },
   { key: "drinkers", label: "שותים אלכוהול" },
   { key: "gifts", label: "סה״כ מתנות" },
+  { key: "giftProgress", label: "התקדמות מתנות" },
 ];
 const DEFAULT_GUEST_SUMMARY_CARDS = ["records", "seats", "gifts"];
 //  The previous release stored a plain array and persisted its default on first visit,
@@ -2063,6 +2094,7 @@ const GuestRow = memo(function GuestRow({
   canEdit = true,
   customFields = NO_GUEST_FIELDS,
   updateField,
+  giftStatus = null,
 }) {
   // Local draft state for free-text fields so typing stays local to this row
   // (no parent re-render per keystroke). Committed to the store on blur.
@@ -2324,14 +2356,33 @@ const GuestRow = memo(function GuestRow({
         </div>
       </td>}
       {visibleColumns.gift && <td className="px-2 py-3">
-        <input
-          type="number"
-          value={gift}
-          readOnly={!canEdit}
-          onChange={(e) => setGift(e.target.value)}
-          onBlur={() => Number(gift) !== (g.gift || 0) && updateGift(g.id, gift)}
-          className="min-h-11 w-20 rounded-lg border border-slate-200 bg-white px-2 py-1 text-sm tabular-nums outline-none focus:border-gold-400"
-        />
+        <div data-testid="guest-gift-cell" data-gift-status={giftStatus ?? "none"} className="relative w-fit">
+          <input
+            type="number"
+            min="0"
+            value={gift}
+            readOnly={!canEdit}
+            onChange={(e) => setGift(e.target.value)}
+            onBlur={() => Number(gift) !== (g.gift || 0) && updateGift(g.id, gift)}
+            aria-label={`סכום מתנה — ${g.name || "מוזמן"}`}
+            aria-describedby={giftStatus === "missing" ? `gift-missing-${g.id}` : undefined}
+            className={`min-h-11 w-20 rounded-lg border px-2 py-1 text-sm tabular-nums outline-none transition focus:border-gold-400 ${
+              giftStatus === "given"
+                ? "border-sage-300 bg-sage-50/70 font-semibold text-sage-800"
+                : giftStatus === "missing"
+                  ? "border-amber-300 bg-amber-50/60"
+                  : "border-slate-200 bg-white"
+            }`}
+          />
+          {giftStatus === "missing" && (
+            <span
+              id={`gift-missing-${g.id}`}
+              className="pointer-events-none absolute -top-2 -left-2 whitespace-nowrap rounded-full bg-amber-100 px-1.5 py-px text-[10px] font-bold leading-4 text-amber-800 shadow-sm ring-1 ring-amber-300"
+            >
+              לא נתנו
+            </span>
+          )}
+        </div>
       </td>}
       <td className="px-2 py-3 text-left">
         {canEdit && (
@@ -2372,6 +2423,7 @@ const GuestCard = memo(function GuestCard({
   fieldOn = ALL_BUILTIN_FIELDS_ON,
   customFields = NO_GUEST_FIELDS,
   updateField,
+  giftStatus = null,
 }) {
   const categories = useContext(CategoriesContext);
   const [name, setName] = useState(g.name || "");
@@ -2469,6 +2521,7 @@ const GuestCard = memo(function GuestCard({
                 פיצול
               </span>
             )}
+            <GiftBadge g={g} status={giftStatus} />
             <span
               role="img"
               data-testid="guest-rsvp-pill"
@@ -2573,9 +2626,16 @@ const GuestCard = memo(function GuestCard({
             readOnly={!canEdit}
             onChange={(e) => setGift(e.target.value)}
             onBlur={() => Number(gift) !== (g.gift || 0) && updateGift(g.id, gift)}
-            className={`${field} tabular-nums`}
+            className={`${field} tabular-nums ${
+              giftStatus === "given" ? "!border-sage-300 !bg-sage-50/70 font-semibold" : giftStatus === "missing" ? "!border-amber-300 !bg-amber-50/60" : ""
+            }`}
           />
         </label>
+        {giftStatus === "missing" && (
+          <p className="col-span-2 -mt-1 flex items-center gap-1.5 text-xs font-medium text-amber-700">
+            <Gift size={13} aria-hidden="true" /> אישרו הגעה ולא נתנו מתנה
+          </p>
+        )}
         <label className="col-span-2 text-xs font-medium text-slate-500">
           אזכור
           <input
@@ -2699,7 +2759,7 @@ const csvCell = (value) => {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-function Guests({ guests, setGuests, tables, setTables, categories, setCategories, guestFields = DEFAULT_GUEST_FIELDS_CONFIG, setGuestFields, dataLoading = false, dataUnavailable = false }) {
+function Guests({ guests, setGuests, tables, setTables, categories, setCategories, guestFields = DEFAULT_GUEST_FIELDS_CONFIG, setGuestFields, weddingDate = null, dataLoading = false, dataUnavailable = false }) {
   const canEdit = useCanEdit();
   const fileRef = useRef(null);
   const addGuestFormRef = useRef(null);
@@ -2721,6 +2781,8 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     [activeFields]
   );
   const customFields = useMemo(() => activeFields.filter((f) => !f.builtin), [activeFields]);
+  //  "Didn't give" only shows from the wedding day on; while the list is still being built it would just be noise.
+  const giftTrackingOn = giftTrackingStarted(weddingDate);
   const tableColumns = useMemo(
     () => [
       ...GUEST_TABLE_COLUMNS.filter(({ key }) => !(key in fieldOn) || fieldOn[key]),
@@ -2800,12 +2862,15 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     onlyDuplicatePhones: false,
     onlyMissingPhones: false,
     fieldFilters: [],
+    gift: "all",
   });
 
   const [sort, setSort] = useState({ key: null, dir: "asc" });
   const [filtersOpen, setFiltersOpen] = useState(false);
   const filtersToggleRef = useRef(null);
   const activeFieldFilters = filters.fieldFilters.filter((key) => customFields.some((f) => f.key === key));
+  //  A "didn't give" filter kept after the wedding date moves later would empty the list for no visible reason.
+  const giftFilter = filters.gift === "missing" && !giftTrackingOn ? "all" : filters.gift;
   const panelFilterCount =
     Number(filters.category !== "all") +
     Number(filters.rsvp !== "all") +
@@ -2814,6 +2879,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     Number(fieldOn.glatt && filters.onlyGlatt) +
     Number(fieldOn.drinkers && filters.onlyDrinkers) +
     Number(filters.onlyUnassigned) +
+    Number(giftFilter !== "all") +
     activeFieldFilters.length;
 
   useEffect(() => {
@@ -2969,6 +3035,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       }, 0),
     };
   }, [guests]);
+  const gifts = useMemo(() => giftTotals(guests), [guests]);
 
   //  נתון על כל הרשימה ולא על התוצאות המסוננות: כפילות עם רשומה שהסינון מסתיר
   //  היא עדיין כפילות. הערך הוא מחרוזת, כדי ששורות ממוזכרות לא יתרעננו שלא לצורך.
@@ -3005,10 +3072,16 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       if (filters.onlyDuplicatePhones && !duplicatePhoneNotes.has(g.id)) return false;
       if (filters.onlyMissingPhones && !missingPhoneIds.has(g.id)) return false;
       if (assigned && assigned.has(g.id)) return false;
+      if (giftFilter !== "all") {
+        const status = guestGiftStatus(g, giftTrackingOn);
+        if (giftFilter === "given" && status !== "given") return false;
+        if (giftFilter === "missing" && status !== "missing") return false;
+        if (giftFilter === "givenNotConfirmed" && (status !== "given" || g.rsvp === "confirmed")) return false;
+      }
       return true;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [guests, filters, tables, duplicatePhoneNotes, missingPhoneIds, fieldOn, customFields]);
+  }, [guests, filters, tables, duplicatePhoneNotes, missingPhoneIds, fieldOn, customFields, giftFilter, giftTrackingOn]);
 
   const guestTableMap = useMemo(() => {
     const m = {};
@@ -3058,6 +3131,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     filters.onlyUnassigned ||
     filters.onlyDuplicatePhones ||
     filters.onlyMissingPhones ||
+    giftFilter !== "all" ||
     activeFieldFilters.length > 0
   );
 
@@ -3113,7 +3187,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
           onClick={() => setFilters({
             search: "", category: "all", rsvp: "all", onlyProbably: false,
             onlyConsidering: false, onlyGlatt: false, onlyDrinkers: false, onlyUnassigned: false,
-            onlyDuplicatePhones: false, onlyMissingPhones: false, fieldFilters: [],
+            onlyDuplicatePhones: false, onlyMissingPhones: false, fieldFilters: [], gift: "all",
           })}
           className="btn-secondary mt-3"
         >
@@ -3603,6 +3677,16 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     unseated: { icon: Armchair, label: "מאשרים שלא שובצו", value: unseatedConfirmedSeats, sub: `כיסאות לשיבוץ · ${unseatedConfirmedGuests.length} רשומות`, tone: "rose" },
     drinkers: { icon: Wine, label: "שותים אלכוהול", value: totals.drinkers, sub: `${totals.drinkerRecords} רשומות`, tone: "gold" },
     gifts: { icon: Gift, label: "סה״כ מתנות", value: fmt(totals.gifts), tone: "sage" },
+    giftProgress: {
+      icon: Gift,
+      label: "אישרו הגעה ונתנו מתנה",
+      value: `${gifts.expectedGiven}/${gifts.expected}`,
+      sub: [
+        gifts.givenNotConfirmed ? `+${gifts.givenNotConfirmed} ממי שלא אישרו` : "",
+        giftTrackingOn && gifts.missing ? `${gifts.missing} לא נתנו` : "",
+      ].filter(Boolean).join(" · ") || `${gifts.given} רשומות נתנו`,
+      tone: "sage",
+    },
     ...Object.fromEntries(customFields.map((f) => {
       const marked = guests.filter((g) => g.rsvp !== "declined" && guestHasField(g, f));
       const value = f.type === "number"
@@ -4096,6 +4180,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               filters.onlyUnassigned ||
               filters.onlyDuplicatePhones ||
               filters.onlyMissingPhones ||
+              giftFilter !== "all" ||
               activeFieldFilters.length > 0) && (
               <button
                 onClick={() =>
@@ -4111,6 +4196,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                     onlyDuplicatePhones: false,
                     onlyMissingPhones: false,
                     fieldFilters: [],
+                    gift: "all",
                   })
                 }
                 title="ניקוי כל הסינונים"
@@ -4216,6 +4302,24 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                     </button>
                   );
                 })}
+              </div>
+              <p className="mb-2 mt-4 text-xs font-semibold text-slate-600">מתנה</p>
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+                {[
+                  { value: "given", label: `נתנו (${gifts.given})` },
+                  ...(giftTrackingOn ? [{ value: "missing", label: `לא נתנו (${gifts.missing})` }] : []),
+                  { value: "givenNotConfirmed", label: `נתנו ולא אישרו (${gifts.givenNotConfirmed})` },
+                ].map(({ value, label }) => (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setFilters({ ...filters, gift: giftFilter === value ? "all" : value })}
+                    aria-pressed={giftFilter === value}
+                    className={`filter-chip ${giftFilter === value ? "filter-chip-active" : ""}`}
+                  >
+                    <Gift size={15} /> {label}
+                  </button>
+                ))}
               </div>
               <div className="mt-4 flex justify-end border-t border-slate-100 pt-3">
                 <button
@@ -4387,6 +4491,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                   canEdit={canEdit}
                   customFields={customFields}
                   updateField={updateField}
+                  giftStatus={guestGiftStatus(g, giftTrackingOn)}
                 />
               ))}
               {padBottom > 0 && (
@@ -4430,6 +4535,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               fieldOn={fieldOn}
               customFields={customFields}
               updateField={updateField}
+              giftStatus={guestGiftStatus(g, giftTrackingOn)}
             />
           ))}
           {sorted.length === 0 && (
@@ -12836,6 +12942,7 @@ function WeddingApp({
                 setCategories={setCategories}
                 guestFields={guestFields}
                 setGuestFields={(next) => setStoredGuestFields(normalizeGuestFields(typeof next === "function" ? next(guestFields) : next))}
+                weddingDate={weddingDate ?? (cloudEnabled ? null : WEDDING_DATE)}
                 dataLoading={cloudEnabled && ["connecting", "loading"].includes(cloudStatus)}
                 dataUnavailable={cloudEnabled && cloudStatus === "error"}
               />

@@ -13,6 +13,7 @@
  * ====================================================================== */
 
 import { isValidIsoDate } from "./entityMap.js";
+import { giftStatusLabel } from "./giftStatus.js";
 
 const RSVP_LABELS = {
   confirmed: "אישרו הגעה",
@@ -99,6 +100,7 @@ export function buildSheets({
       { header: "כמה אישרו", key: "attendingCount", width: 12 },
       ...fieldColumns,
       { header: "מתנה", key: "gift", width: 12, numFmt: "#,##0" },
+      { header: "מצב מתנה", key: "giftStatus", width: 12 },
       { header: "שולחן", key: "table", width: 18 },
       { header: "אזכור", key: "mention", width: 30 },
     ],
@@ -126,6 +128,7 @@ export function buildSheets({
         //  מספר ולא כן/לא: רשומה אחת יכולה להיות משפחה שבה חלק שותים.
         drinkers: Math.min(seats, num(g.drinkers)),
         gift: num(g.gift),
+        giftStatus: giftStatusLabel(g),
         table: tableOfGuest.get(g.id)?.name || UNASSIGNED,
         mention: text(g.mention),
       };

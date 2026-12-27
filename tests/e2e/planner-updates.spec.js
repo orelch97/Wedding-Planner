@@ -438,6 +438,40 @@ test("alcohol shopping list search filters rows without changing totals", async 
   await expect(names).toHaveCount(1);
 });
 
+test("alcohol shopping list lines up in labeled columns on desktop and labeled cards on phones", async ({ page, isMobile }) => {
+  test.setTimeout(120_000);
+  await signUp(page, uniqueIdentity("alcohol-columns"), { readyTimeout: 60_000 });
+  await navigateTo(page, "alcohol");
+  const list = page.locator('[data-tour="alcohol-shopping-list"]');
+  // A bottle, a tray with units per pack and a mixer outside the liters target: three different row shapes.
+  for (const label of ["ערק", "אקסל", "חמוציות"]) {
+    await list.getByRole("button", { name: label, exact: true }).click();
+    await expect(list.getByRole("textbox", { name: `שם המשקה ${label}`, exact: true })).toBeVisible();
+  }
+
+  const packs = list.getByRole("combobox", { name: /^סוג האריזה של / });
+  await expect(packs).toHaveCount(3);
+  for (const box of await Promise.all((await packs.all()).map((p) => p.boundingBox()))) {
+    expect(box.width).toBeGreaterThanOrEqual(96);
+  }
+
+  if (isMobile) {
+    await expect(list.getByText("מחיר לבקבוק", { exact: true }).first()).toBeVisible();
+    await expect(list.getByText("יחידות במגש", { exact: true })).toBeVisible();
+  } else {
+    await expect(list.getByText("מחיר ליח׳", { exact: true })).toBeVisible();
+    await expect(list.getByText("יעד הליטרים", { exact: true })).toBeVisible();
+    const prices = list.getByRole("spinbutton", { name: /^מחיר ל/ });
+    const boxes = await Promise.all((await prices.all()).map((p) => p.boundingBox()));
+    expect(boxes).toHaveLength(3);
+    for (const box of boxes) {
+      expect(Math.abs(box.x - boxes[0].x)).toBeLessThanOrEqual(1);
+      expect(Math.abs(box.width - boxes[0].width)).toBeLessThanOrEqual(1);
+    }
+  }
+  expect(await noHorizontalOverflow(page)).toBe(true);
+});
+
 test("seating summary counts seats and a guest moves between tables in one step", async ({ page }) => {
   test.setTimeout(120_000);
   await signUp(page, uniqueIdentity("seating-move"), { readyTimeout: 60_000 });

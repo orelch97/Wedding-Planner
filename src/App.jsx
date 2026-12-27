@@ -5257,6 +5257,18 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
     "flex min-h-11 items-center gap-1 rounded-xl border border-slate-200 bg-white px-3 transition";
   const suffixInput =
     "num-plain w-full min-w-0 bg-transparent py-2 text-center text-sm font-semibold tabular-nums text-slate-700 outline-none";
+  //  תבנית אחת לכותרות ולכל שורה, כדי שבמסך רחב העמודות יעמדו בדיוק אחת מתחת לשנייה.
+  const drinkColumns =
+    "xl:grid-cols-[minmax(9rem,1fr)_6.5rem_4.75rem_4.75rem_5.75rem_7.5rem_5.5rem_7rem_2.75rem] xl:gap-2";
+  //  בנייד אין שורת כותרות, ולכן כל שדה מקבל כותרת קטנה משלו. בדסקטופ היא מוסתרת.
+  const drinkCell = (caption, children, className = "") => (
+    <div className={`flex min-w-0 flex-col gap-1 ${className}`}>
+      <span aria-hidden="true" className="truncate text-[11px] font-medium text-slate-500 xl:hidden">{caption}</span>
+      {children}
+    </div>
+  );
+  //  שדה שלא רלוונטי לשורה (למשל יחידות בבקבוק) שומר על מקומו בטבלה, ונעלם בנייד.
+  const emptyDrinkCell = <span aria-hidden="true" className="hidden text-center text-sm text-slate-300 xl:block">—</span>;
 
   return (
     <div className="space-y-4">
@@ -5658,8 +5670,8 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
           </div>
         ) : (
           /*  כל מה שיש לדעת על שורה נמצא בשורה עצמה — אין חץ ואין מגירה.
-              בדסקטופ זו שורה אחת; בנייד היא נשברת לשלוש קבוצות הגיוניות:
-              שם, מה קונים, וכמה. סימני היחידה בתוך השדות משמשים כתוויות.  */
+              בדסקטופ זו טבלה עם שורת כותרות; בנייד כל שורה נשברת לשלוש קבוצות
+              הגיוניות — שם, מה קונים, וכמה — וכל שדה מקבל כותרת משלו.  */
           <>
           <div className="relative mb-3">
             <Search size={15} aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -5687,128 +5699,158 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
               {shownLines.length === 0 ? "אין משקאות שמתאימים לחיפוש." : `מוצגים ${shownLines.length} מתוך ${lines.length} משקאות. הסכומים כוללים את כל הרשימה.`}
             </p>
           )}
-          <ul className="space-y-2">
+          <div
+            aria-hidden="true"
+            className={`hidden ${drinkColumns} items-end border-b border-slate-200 px-[13px] pb-2 text-[11px] font-semibold text-slate-500 xl:grid`}
+          >
+            <span>משקה</span>
+            <span>אריזה</span>
+            <span className="text-center">יח׳ באריזה</span>
+            <span className="text-center">ליטר ליח׳</span>
+            <span className="text-center">מחיר ליח׳</span>
+            <span className="text-center">כמות</span>
+            <span className="text-end">עלות</span>
+            <span className="text-center">יעד הליטרים</span>
+            <span />
+          </div>
+          <ul className="mt-2 space-y-2">
             {shownLines.map((l) => {
               const kind = PACK_KIND[l.packKind] || PACK_KIND.unit;
               return (
                 <li
                   key={l.id}
-                  className="flex flex-col gap-2 rounded-2xl border border-slate-200 bg-white/80 p-2.5 shadow-sm lg:flex-row lg:items-center"
+                  className={`grid grid-cols-1 gap-3 rounded-2xl border border-slate-200 bg-white/80 p-3 shadow-sm transition hover:border-slate-300 hover:shadow-md ${drinkColumns} xl:items-center`}
                 >
                   {/*  השם הוא שדה ולא טקסט — גבול עדין הוא הרמז היחיד שצריך
-                      כדי שיהיה ברור שאפשר פשוט להקליד ולתקן.  */}
-                  <input
-                    value={l.label}
-                    onChange={(e) => patchDrink(l.id, { label: e.target.value })}
-                    onFocus={() => setEditingDrinkId(l.id)}
-                    onBlur={() => setEditingDrinkId(null)}
-                    disabled={!canEdit}
-                    maxLength={40}
-                    aria-label={`שם המשקה ${l.label}`}
-                    className="min-h-11 w-full min-w-0 rounded-xl border border-slate-200/80 bg-white/60 px-2.5 text-sm font-bold text-slate-800 outline-none transition hover:border-slate-300 focus:border-gold-400 focus:bg-white focus:ring-2 focus:ring-gold-200 lg:flex-1"
-                  />
+                      כדי שיהיה ברור שאפשר פשוט להקליד ולתקן. בנייד העלות יושבת
+                      לידו, כסיכום של הכרטיס; בדסקטופ יש לה עמודה משלה.  */}
+                  <div className="flex min-w-0 items-center gap-3 xl:contents">
+                    <input
+                      value={l.label}
+                      onChange={(e) => patchDrink(l.id, { label: e.target.value })}
+                      onFocus={() => setEditingDrinkId(l.id)}
+                      onBlur={() => setEditingDrinkId(null)}
+                      disabled={!canEdit}
+                      maxLength={40}
+                      aria-label={`שם המשקה ${l.label}`}
+                      className="min-h-11 w-full min-w-0 flex-1 rounded-xl border border-slate-200/80 bg-white/60 px-2.5 text-base font-bold text-slate-800 outline-none transition hover:border-slate-300 focus:border-gold-400 focus:bg-white focus:ring-2 focus:ring-gold-200 sm:pointer-fine:text-sm"
+                    />
+                    <div className="shrink-0 text-end xl:hidden">
+                      <p className="text-[11px] font-medium text-slate-500">עלות</p>
+                      <p className="whitespace-nowrap text-base font-bold tabular-nums text-slate-800">{fmt(l.cost)}</p>
+                    </div>
+                  </div>
 
                   {/* מה קונים */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <select
-                      value={l.packKind}
-                      onChange={(e) => changePackKind(l, e.target.value)}
-                      disabled={!canEdit}
-                      aria-label={`סוג האריזה של ${l.label}`}
-                      className="min-h-11 w-20 shrink-0 rounded-xl border border-slate-200 bg-white px-2 text-sm text-slate-700 outline-none transition focus:border-gold-400 focus:ring-2 focus:ring-gold-200"
-                    >
-                      {PACK_KINDS.map((p) => (
-                        <option key={p.key} value={p.key}>{p.one}</option>
-                      ))}
-                    </select>
-
-                    {hasPackUnits(l.packKind) && (
-                      <span className={`${suffixBox} w-18 shrink-0 px-2 focus-within:border-gold-400 focus-within:ring-2 focus-within:ring-gold-200`}>
-                        <input
-                          type="number"
-                          min="1"
-                          step="1"
-                          value={l.packUnits}
-                          onChange={(e) => patchDrink(l.id, { packUnits: e.target.value })}
-                          disabled={!canEdit}
-                          aria-label={`יחידות ב${kind.one} של ${l.label}`}
-                          className={suffixInput}
-                        />
-                        <span className="shrink-0 text-xs font-bold text-slate-400">יח׳</span>
-                      </span>
+                  <div className="grid grid-cols-3 items-end gap-2 sm:grid-cols-4 xl:contents">
+                    {drinkCell("אריזה",
+                      <select
+                        value={l.packKind}
+                        onChange={(e) => changePackKind(l, e.target.value)}
+                        disabled={!canEdit}
+                        aria-label={`סוג האריזה של ${l.label}`}
+                        className="min-h-11 w-full min-w-0 cursor-pointer rounded-xl border border-slate-200 bg-white pr-2.5 pl-1 text-sm text-slate-700 outline-none transition hover:border-slate-300 focus:border-gold-400 focus:ring-2 focus:ring-gold-200 disabled:cursor-default"
+                      >
+                        {PACK_KINDS.map((p) => (
+                          <option key={p.key} value={p.key}>{p.one}</option>
+                        ))}
+                      </select>
                     )}
+
+                    {hasPackUnits(l.packKind)
+                      ? drinkCell(`יחידות ב${kind.one}`,
+                          <span className={`${suffixBox} px-2 focus-within:border-gold-400 focus-within:ring-2 focus-within:ring-gold-200`}>
+                            <input
+                              type="number"
+                              min="1"
+                              step="1"
+                              value={l.packUnits}
+                              onChange={(e) => patchDrink(l.id, { packUnits: e.target.value })}
+                              disabled={!canEdit}
+                              aria-label={`יחידות ב${kind.one} של ${l.label}`}
+                              className={suffixInput}
+                            />
+                            <span className="shrink-0 text-xs font-bold text-slate-400">יח׳</span>
+                          </span>
+                        )
+                      : emptyDrinkCell}
 
                     {/*  הנפח מופיע בדיוק כשהוא משנה משהו — כלומר כששורה
                         סומנה כנספרת ביעד. מגש אקסל שסומן ביעד יקבל אותו גם הוא.  */}
-                    {l.countsInLiters && (
-                      <span className={`${suffixBox} w-18 shrink-0 px-2 focus-within:border-gold-400 focus-within:ring-2 focus-within:ring-gold-200`}>
+                    {l.countsInLiters
+                      ? drinkCell(`ליטר ל${kind.one}`,
+                          <span className={`${suffixBox} px-2 focus-within:border-gold-400 focus-within:ring-2 focus-within:ring-gold-200`}>
+                            <input
+                              type="number"
+                              min="0"
+                              step="0.01"
+                              value={l.unitLiters}
+                              onChange={(e) => patchDrink(l.id, { unitLiters: e.target.value })}
+                              disabled={!canEdit}
+                              aria-label={`ליטר ל${kind.one} של ${l.label}`}
+                              className={suffixInput}
+                            />
+                            <span className="shrink-0 text-xs font-bold text-slate-400">ל׳</span>
+                          </span>
+                        )
+                      : emptyDrinkCell}
+
+                    {drinkCell(`מחיר ל${kind.one}`,
+                      <span className={`${suffixBox} px-2 focus-within:border-gold-400 focus-within:ring-2 focus-within:ring-gold-200`}>
                         <input
                           type="number"
                           min="0"
-                          step="0.01"
-                          value={l.unitLiters}
-                          onChange={(e) => patchDrink(l.id, { unitLiters: e.target.value })}
+                          value={l.price}
+                          onChange={(e) => patchDrink(l.id, { price: e.target.value })}
                           disabled={!canEdit}
-                          aria-label={`ליטר ל${kind.one} של ${l.label}`}
+                          aria-label={`מחיר ל${kind.one} של ${l.label}`}
                           className={suffixInput}
                         />
-                        <span className="shrink-0 text-xs font-bold text-slate-400">ל׳</span>
+                        <span className="shrink-0 text-xs font-bold text-slate-400">₪</span>
                       </span>
                     )}
-
-                    <span className={`${suffixBox} w-20 shrink-0 px-2 focus-within:border-gold-400 focus-within:ring-2 focus-within:ring-gold-200`}>
-                      <input
-                        type="number"
-                        min="0"
-                        value={l.price}
-                        onChange={(e) => patchDrink(l.id, { price: e.target.value })}
-                        disabled={!canEdit}
-                        aria-label={`מחיר ל${kind.one} של ${l.label}`}
-                        className={suffixInput}
-                      />
-                      <span className="shrink-0 text-xs font-bold text-slate-400">₪</span>
-                    </span>
                   </div>
 
                   {/* כמה */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <div className="flex min-h-11 shrink-0 items-stretch overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-gold-400 focus-within:ring-2 focus-within:ring-gold-200">
-                      <button
-                        type="button"
-                        onClick={() => patchDrink(l.id, { units: l.units - 1 })}
-                        disabled={!canEdit || l.units <= 0}
-                        aria-label={`הפחתת כמות ${l.label}`}
-                        className="grid w-9 shrink-0 place-items-center border-y border-linen-300 bg-linen-100 text-slate-700 transition hover:bg-linen-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-40"
-                      >
-                        <Minus size={15} />
-                      </button>
-                      <input
-                        type="number"
-                        min="0"
-                        value={l.units}
-                        onChange={(e) => patchDrink(l.id, { units: Math.max(0, Math.round(toNum(e.target.value))) })}
-                        disabled={!canEdit}
-                        aria-label={`כמות ${l.label}`}
-                        className="num-plain w-10 min-w-0 border-x border-slate-200 bg-transparent text-center text-base font-bold tabular-nums text-slate-800 outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => patchDrink(l.id, { units: l.units + 1 })}
-                        disabled={!canEdit}
-                        aria-label={`הוספת כמות ${l.label}`}
-                        className="grid w-9 shrink-0 place-items-center border-y border-linen-300 bg-linen-100 text-slate-700 transition hover:bg-linen-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-40"
-                      >
-                        <Plus size={15} />
-                      </button>
-                    </div>
+                  <div className="flex items-end justify-between gap-2 border-t border-slate-100 pt-3 xl:contents">
+                    {drinkCell(`כמות (${kind.many})`,
+                      <div className="flex min-h-11 items-stretch overflow-hidden rounded-xl border border-slate-200 bg-white focus-within:border-gold-400 focus-within:ring-2 focus-within:ring-gold-200">
+                        <button
+                          type="button"
+                          onClick={() => patchDrink(l.id, { units: l.units - 1 })}
+                          disabled={!canEdit || l.units <= 0}
+                          aria-label={`הפחתת כמות ${l.label}`}
+                          className="grid w-9 shrink-0 place-items-center bg-linen-100 text-slate-700 transition hover:bg-linen-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gold-400 disabled:opacity-40"
+                        >
+                          <Minus size={15} />
+                        </button>
+                        <input
+                          type="number"
+                          min="0"
+                          value={l.units}
+                          onChange={(e) => patchDrink(l.id, { units: Math.max(0, Math.round(toNum(e.target.value))) })}
+                          disabled={!canEdit}
+                          aria-label={`כמות ${l.label}`}
+                          className="num-plain w-11 min-w-0 flex-1 border-x border-slate-200 bg-transparent text-center text-base font-bold tabular-nums text-slate-800 outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => patchDrink(l.id, { units: l.units + 1 })}
+                          disabled={!canEdit}
+                          aria-label={`הוספת כמות ${l.label}`}
+                          className="grid w-9 shrink-0 place-items-center bg-linen-100 text-slate-700 transition hover:bg-linen-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gold-400 disabled:opacity-40"
+                        >
+                          <Plus size={15} />
+                        </button>
+                      </div>
+                    )}
 
-                    <span className="min-w-0 flex-1 text-end text-sm font-bold tabular-nums text-slate-800 lg:w-20 lg:flex-none">
+                    <span className="hidden min-h-11 items-center justify-end whitespace-nowrap text-sm font-bold tabular-nums text-slate-800 xl:flex">
                       {fmt(l.cost)}
                     </span>
 
-                    {/*  המתג והמחיקה נשארים יחד: בנייד, כשהתווית הארוכה לא
-                        נכנסת לשורה, עדיף ששניהם ירדו יחד מאשר שהפח יישאר לבד.  */}
-                    <div className="flex items-center gap-1.5">
+                    {/*  המתג והמחיקה נשארים יחד בנייד; בדסקטופ כל אחד בעמודה משלו.  */}
+                    <div className="flex items-center gap-1.5 xl:contents">
                       {/*  Calm status, not a gold call-to-action: most rows count, and ten gold buttons drowned the real action below.  */}
                       <button
                         type="button"
@@ -5820,7 +5862,7 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
                         aria-pressed={l.countsInLiters}
                         aria-label={`${l.label} ${l.countsInLiters ? "נכלל ביעד" : "מחוץ ליעד"}`}
                         title={l.countsInLiters ? "נספר ביעד הליטרים — לחצו כדי להוציא מהחישוב" : "לא נספר ביעד הליטרים (למשל מיקסרים) — לחצו כדי לכלול"}
-                        className={`inline-flex min-h-11 shrink-0 items-center gap-1 rounded-xl px-2.5 text-[11px] font-bold ring-1 ring-inset transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-50 ${
+                        className={`inline-flex min-h-11 shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-xl px-2.5 text-[11px] font-bold ring-1 ring-inset transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:opacity-50 xl:w-full ${
                           l.countsInLiters
                             ? "bg-sage-50 text-sage-700 ring-sage-300 hover:bg-sage-100"
                             : "bg-linen-50 text-slate-500 ring-linen-300 hover:bg-linen-100"
@@ -5836,7 +5878,7 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
                         disabled={!canEdit}
                         aria-label={`מחיקת ${l.label} מהרשימה`}
                         title={`מחיקת ${l.label}`}
-                        className="btn-icon-danger w-9"
+                        className="btn-icon-danger"
                       >
                         <Trash2 size={16} />
                       </button>

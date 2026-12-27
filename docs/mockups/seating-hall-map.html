@@ -1,0 +1,1184 @@
+<!doctype html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<title>תצוגה מקדימה · מפת האולם בסידור ההושבה</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Frank+Ruhl+Libre:wght@500;700;900&family=Heebo:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+<script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4"></script>
+<style type="text/tailwindcss">
+  @theme {
+    --font-sans: "Heebo", system-ui, sans-serif;
+    --font-display: "Frank Ruhl Libre", Georgia, serif;
+    --color-gold-50: #faf6ee; --color-gold-100: #f3e9d4; --color-gold-200: #e8d4ab; --color-gold-300: #d9bb7c;
+    --color-gold-400: #cca85e; --color-gold-500: #c9a86a; --color-gold-600: #b08d4a; --color-gold-700: #8f7136;
+    --color-sage-50: #f3f6ef; --color-sage-100: #e3ead9; --color-sage-200: #c9d6b6; --color-sage-300: #a3b18a;
+    --color-sage-400: #8a9a6f; --color-sage-500: #6f8055; --color-sage-600: #586843; --color-sage-700: #46532f;
+    --color-linen-50: #f8f5ee; --color-linen-100: #f5f0e6; --color-linen-200: #ebe2d2; --color-linen-300: #d8ccb8; --color-linen-400: #c2b299;
+  }
+  @layer components {
+    .glass { @apply bg-white/65 backdrop-blur-[14px] ring-1 ring-white/60; }
+    .btn-primary { @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-gold-600 bg-gold-500 px-4 text-sm font-bold text-white shadow-sm transition hover:-translate-y-px hover:bg-gold-600 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-300 focus-visible:ring-offset-2 active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-40; }
+    .btn-secondary { @apply inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border border-linen-300 bg-gradient-to-b from-linen-50 to-linen-100 px-3.5 text-sm font-semibold text-slate-700 shadow-xs transition hover:-translate-y-px hover:border-gold-400 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 active:translate-y-0 disabled:cursor-not-allowed disabled:opacity-40; }
+    .btn-icon { @apply inline-grid h-11 w-11 shrink-0 place-items-center rounded-xl border border-linen-300 bg-white/90 text-slate-600 shadow-xs transition hover:border-gold-400 hover:bg-linen-50 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 active:translate-y-px; }
+    .btn-icon-on { @apply border-gold-500 bg-gold-50 text-gold-700; }
+    .seg { @apply inline-flex rounded-xl bg-linen-100 p-1 ring-1 ring-linen-300/70; }
+    .seg-btn { @apply inline-flex min-h-9 whitespace-nowrap items-center gap-1.5 rounded-lg px-3 text-xs font-semibold text-slate-500 transition hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400; }
+    .seg-btn-on { @apply bg-white text-slate-800 shadow-sm ring-1 ring-linen-300; }
+    .field { @apply min-h-11 w-full min-w-0 rounded-xl border border-slate-200 bg-white px-3 text-base text-slate-700 outline-none transition placeholder:text-slate-400 hover:border-slate-300 focus:border-gold-400 focus:ring-2 focus:ring-gold-200 sm:text-sm; }
+    .pill { @apply inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums; }
+  }
+</style>
+<style>
+  html { -webkit-tap-highlight-color: transparent; }
+  body { background: #f7f5f1; }
+  .page-bg { background: radial-gradient(1000px 600px at 100% -10%, rgba(201,168,106,.16), transparent 60%), radial-gradient(900px 600px at -10% 110%, rgba(163,177,138,.18), transparent 60%); }
+
+  /* ---------- map ---------- */
+  #mapWrap { touch-action: none; background: radial-gradient(120% 90% at 50% 40%, #fbfaf7, #efebe3); }
+  #scene { transition: transform .7s cubic-bezier(.2,.8,.2,1); transform-origin: 50% 62%; will-change: transform; }
+  #scene.tilt { transform: perspective(1500px) rotateX(36deg) scale(.94); }
+  #map { display: block; width: 100%; height: 100%; user-select: none; -webkit-user-select: none; }
+  #map.panning { cursor: grabbing; }
+  .tbl { cursor: pointer; outline: none; transition: opacity .25s ease; }
+  .tbl .lift { transition: transform .2s ease; transform-box: fill-box; transform-origin: center; }
+  .tbl:hover .lift, .tbl:focus-visible .lift { transform: scale(1.07); }
+  .tbl.dim { opacity: .28; }
+  .tbl .ring-fit, .tbl .ring-sel, .tbl .ring-ok, .tbl .ring-bad, .tbl .ring-match { display: none; }
+  .tbl.fit .ring-fit { display: inline; animation: breathe 1.8s ease-in-out infinite; }
+  .tbl.sel .ring-sel { display: inline; animation: breathe 1.6s ease-in-out infinite; }
+  .tbl.drop-ok .ring-ok, .tbl.drop-bad .ring-bad { display: inline; }
+  .tbl.match .ring-match { display: inline; animation: breathe 1s ease-in-out infinite; }
+  .tbl:focus-visible .ring-sel { display: inline; }
+  .editing .tbl, .editing .decor { cursor: move; }
+  .decor.sel-decor .decor-sel { display: inline; }
+  .decor .decor-sel { display: none; }
+  @keyframes breathe { 0%,100% { opacity: 1; } 50% { opacity: .35; } }
+
+  #ghost { position: fixed; z-index: 80; pointer-events: none; transform: translate(-50%, -120%) rotate(-2deg); transition: background .15s, border-color .15s; }
+  #tooltip { position: fixed; z-index: 70; pointer-events: none; }
+
+  /* ---------- panel: column on desktop, bottom sheet on phones ---------- */
+  @media (max-width: 1023px) {
+    #panel { position: fixed; inset: auto 0 0 0; z-index: 50; max-height: 80vh; transform: translateY(calc(100% - 78px - env(safe-area-inset-bottom))); transition: transform .38s cubic-bezier(.2,.8,.2,1); border-radius: 1.5rem 1.5rem 0 0; }
+    #panel[data-open="true"] { transform: none; }
+    #panel .panel-scroll { max-height: calc(80vh - 150px); }
+  }
+  @media (min-width: 1024px) { #panel .sheet-handle { display: none !important; } }
+  @media (max-width: 1023px) { #assignBanner { display: none !important; } }
+  /* backdrop-filter on an ancestor turns position:fixed into position:absolute — the sheet must escape it */
+  @media (max-width: 1023px) { #card { backdrop-filter: none; -webkit-backdrop-filter: none; background: rgba(255,255,255,.72); } }
+
+  #toasts { position: fixed; inset: auto 0 calc(96px + env(safe-area-inset-bottom)) 0; z-index: 90; display: flex; flex-direction: column; align-items: center; gap: .5rem; pointer-events: none; }
+  @media (min-width: 1024px) { #toasts { bottom: 28px; } }
+  .toast { animation: toastIn .28s cubic-bezier(.2,.8,.2,1); }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+
+  #workspace:fullscreen { background: #f7f5f1; padding: 12px; }
+  #workspace:fullscreen #mapWrap { height: calc(100vh - 24px) !important; }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+  @media print {
+    body * { visibility: hidden; }
+    #mapWrap, #mapWrap * { visibility: visible; }
+    #mapWrap { position: absolute; inset: 0; height: 100vh !important; border: 0; box-shadow: none; }
+    .no-print { display: none !important; }
+  }
+</style>
+</head>
+<body class="page-bg min-h-screen font-sans text-slate-700 antialiased">
+
+<header class="sticky top-0 z-30 border-b border-white/50 bg-white/60 backdrop-blur-xl">
+  <div class="mx-auto flex max-w-[1560px] items-center gap-3 px-4 py-3 lg:px-8">
+    <div class="min-w-0 flex-1">
+      <p class="truncate text-[11px] text-slate-400 sm:text-xs">החתונה של אורל ומיתר</p>
+      <h1 class="truncate font-display text-base font-bold text-slate-800 sm:text-lg">סידור הושבה</h1>
+    </div>
+    <span class="inline-flex items-center gap-1.5 rounded-full bg-gold-50 px-3 py-1.5 text-[11px] font-bold text-gold-700 ring-1 ring-gold-200">
+      <span class="h-1.5 w-1.5 animate-pulse rounded-full bg-gold-500"></span>
+      תצוגה מקדימה · נתונים לדוגמה
+    </span>
+  </div>
+</header>
+
+<main class="mx-auto max-w-[1560px] px-3 pb-32 pt-4 sm:px-4 lg:px-8 lg:pb-10 lg:pt-6">
+  <section id="card" class="glass rounded-2xl p-3.5 shadow-[0_10px_40px_-15px_rgba(51,65,85,0.25)] sm:rounded-3xl sm:p-5">
+
+    <!-- title + view switch -->
+    <div class="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex min-w-0 items-center gap-3">
+        <span class="grid h-11 w-11 shrink-0 place-items-center rounded-2xl bg-gold-50 text-gold-600 ring-1 ring-gold-200/70" data-icon="armchair"></span>
+        <div class="min-w-0">
+          <h2 class="font-display text-xl font-bold text-slate-800">סידור הושבה</h2>
+          <p class="text-xs text-slate-500">מפת האולם לפי הסקיצה · משבצים רק מי שאישרו הגעה</p>
+        </div>
+      </div>
+      <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+        <div class="seg flex-1 sm:flex-none" role="tablist" aria-label="תצוגת ההושבה">
+          <button class="seg-btn flex-1 justify-center" role="tab" data-view="cards"><span data-icon="grid"></span>כרטיסים</button>
+          <button class="seg-btn flex-1 justify-center" role="tab" data-view="map"><span data-icon="map"></span>מפת אולם</button>
+        </div>
+        <button id="editBtn" class="btn-secondary" data-action="toggle-edit"><span data-icon="pencil"></span><span>עריכת סקיצה</span></button>
+      </div>
+    </div>
+
+    <!-- summary tiles (same four as today) -->
+    <div id="summary" class="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4"></div>
+
+    <!-- first-time guide -->
+    <details id="guide" class="group mb-3 rounded-2xl bg-gradient-to-l from-gold-50 to-white p-3 ring-1 ring-gold-200/70 sm:mb-4 sm:p-4">
+      <summary class="flex cursor-pointer list-none items-center gap-2 text-sm font-bold text-slate-800 group-open:hidden [&::-webkit-details-marker]:hidden"><span class="text-gold-600" data-icon="info"></span>איך משבצים במפה?<span class="ms-auto text-xs font-semibold text-gold-700">הצגה</span></summary>
+      <div class="flex items-start gap-3">
+        <span class="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-white text-gold-600 shadow-sm" data-icon="info"></span>
+        <div class="min-w-0 flex-1">
+          <p class="text-sm font-bold text-slate-800">איך משבצים במפה</p>
+          <ol class="mt-1.5 grid gap-x-6 gap-y-1 text-xs leading-5 text-slate-600 sm:grid-cols-2 xl:grid-cols-4">
+            <li><b class="text-gold-700">1.</b> גוררים רשומה מ״ממתינים לשיבוץ״ ומשחררים על שולחן.</li>
+            <li><b class="text-gold-700">2.</b> או: לוחצים ״שיבוץ״ ואז על שולחן. השולחנות שיש בהם מקום נדלקים.</li>
+            <li><b class="text-gold-700">3.</b> לחיצה על שולחן פותחת אותו: מי יושב, העברה והסרה.</li>
+            <li><b class="text-gold-700">4.</b> ״עריכת סקיצה״ מאפשרת למקם את השולחנות לפי הסקיצה של האולם.</li>
+          </ol>
+        </div>
+        <button class="btn-icon h-9 w-9" data-action="close-guide" aria-label="סגירת ההסבר"><span data-icon="x"></span></button>
+      </div>
+    </details>
+
+    <!-- cards view (the existing screen stays as is) -->
+    <div id="cardsView" hidden>
+      <div class="mb-3 flex items-center gap-2 rounded-2xl bg-sky-50/80 px-3 py-2 text-xs text-sky-800 ring-1 ring-sky-200/70">
+        <span data-icon="info"></span> זו התצוגה הקיימת — היא נשארת בדיוק כמו היום. שתי התצוגות עובדות על אותם נתונים.
+      </div>
+      <div id="cardsGrid" class="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3"></div>
+    </div>
+
+    <!-- map view -->
+    <div id="workspace" class="lg:grid lg:grid-cols-[370px_minmax(0,1fr)] lg:gap-4">
+      <aside id="panel" data-open="false" class="flex flex-col overflow-hidden bg-white shadow-[0_-12px_40px_-12px_rgba(51,65,85,.35)] ring-1 ring-slate-200/80 lg:h-[calc(100vh-245px)] lg:min-h-[600px] lg:rounded-3xl lg:bg-white/85 lg:shadow-sm"></aside>
+
+      <div id="mapWrap" class="relative h-[min(68vh,calc(100vw*0.95+96px))] min-h-[400px] overflow-hidden rounded-3xl shadow-inner ring-1 ring-slate-200 lg:h-[calc(100vh-245px)] lg:min-h-[600px]">
+        <div id="scene" class="absolute inset-0"><svg id="map" role="application" aria-label="מפת האולם. גררו כדי להזיז, גלגלת או צביטה להגדלה."></svg></div>
+
+        <!-- top toolbar -->
+        <div class="no-print pointer-events-none absolute inset-x-0 top-0 flex flex-wrap items-start gap-2 p-2.5 sm:p-3">
+          <div class="pointer-events-auto relative min-w-0 flex-1 sm:max-w-xs">
+            <span class="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" data-icon="search"></span>
+            <input id="mapSearch" type="search" autocomplete="off" placeholder="חיפוש מוזמן…" aria-label="חיפוש מוזמן או שולחן במפה" class="field bg-white/95 pr-9 shadow-sm backdrop-blur" />
+            <div id="searchResults" class="absolute inset-x-0 top-full z-20 mt-1.5 hidden max-h-72 overflow-auto rounded-2xl bg-white p-1.5 shadow-xl ring-1 ring-slate-200"></div>
+          </div>
+          <div class="pointer-events-auto flex items-center gap-1.5">
+            <div class="seg bg-white/90 shadow-sm backdrop-blur" aria-label="צביעת הכיסאות">
+              <button class="seg-btn" data-color="occupancy" title="צבע לפי תפוסה"><span data-icon="armchair"></span><span class="hidden sm:inline">תפוסה</span></button>
+              <button class="seg-btn" data-color="group" title="צבע לפי קבוצה"><span data-icon="palette"></span><span class="hidden sm:inline">קבוצות</span></button>
+            </div>
+            <button class="btn-icon" data-action="tilt" title="מבט תלת־ממדי" aria-pressed="false"><span data-icon="box"></span></button>
+            <button class="btn-icon hidden sm:inline-grid" data-action="print" title="הדפסת המפה"><span data-icon="printer"></span></button>
+            <button class="btn-icon hidden sm:inline-grid" data-action="fullscreen" title="מסך מלא"><span data-icon="maximize"></span></button>
+          </div>
+        </div>
+
+        <!-- assign banner -->
+        <div id="assignBanner" class="no-print absolute inset-x-2.5 bottom-3 z-10 mx-auto hidden max-w-md sm:bottom-auto sm:top-[68px]"></div>
+
+        <!-- zoom -->
+        <div class="no-print absolute bottom-3 left-3 flex flex-col overflow-hidden rounded-xl bg-white/95 shadow-md ring-1 ring-slate-200 backdrop-blur">
+          <button class="grid h-11 w-11 place-items-center text-slate-600 transition hover:bg-linen-100" data-action="zoom-in" aria-label="הגדלה"><span data-icon="plus"></span></button>
+          <button class="grid h-11 w-11 place-items-center border-y border-slate-100 text-slate-600 transition hover:bg-linen-100" data-action="zoom-out" aria-label="הקטנה"><span data-icon="minus"></span></button>
+          <button class="grid h-11 w-11 place-items-center text-slate-600 transition hover:bg-linen-100" data-action="fit" aria-label="כל האולם"><span data-icon="scan"></span></button>
+        </div>
+
+        <!-- legend -->
+        <div id="legend" class="no-print absolute bottom-3 right-3 max-w-[calc(100%-5.5rem)] rounded-2xl bg-white/95 px-3 py-2 shadow-md ring-1 ring-slate-200 backdrop-blur"></div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div id="ghost" hidden></div>
+<div id="tooltip" hidden></div>
+<div id="toasts" aria-live="polite"></div>
+<input id="underlayFile" type="file" accept="image/*" class="hidden" />
+
+<script>
+/* =====================================================================
+   Icons (lucide paths)
+   ===================================================================== */
+const ICONS = {
+  armchair: '<path d="M19 9V6a2 2 0 0 0-2-2H7a2 2 0 0 0-2 2v3"/><path d="M3 16a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5a2 2 0 0 0-4 0v1.5a.5.5 0 0 1-.5.5h-9a.5.5 0 0 1-.5-.5V11a2 2 0 0 0-4 0z"/><path d="M5 18v2"/><path d="M19 18v2"/>',
+  grid: '<rect width="7" height="7" x="3" y="3" rx="1"/><rect width="7" height="7" x="14" y="3" rx="1"/><rect width="7" height="7" x="14" y="14" rx="1"/><rect width="7" height="7" x="3" y="14" rx="1"/>',
+  map: '<path d="M14.106 5.553a2 2 0 0 0 1.788 0l3.659-1.83A1 1 0 0 1 21 4.619v12.764a1 1 0 0 1-.553.894l-4.553 2.277a2 2 0 0 1-1.788 0l-4.212-2.106a2 2 0 0 0-1.788 0l-3.659 1.83A1 1 0 0 1 3 19.381V6.618a1 1 0 0 1 .553-.894l4.553-2.277a2 2 0 0 1 1.788 0z"/><path d="M15 5.764v15"/><path d="M9 3.236v15"/>',
+  pencil: '<path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
+  minus: '<path d="M5 12h14"/>',
+  scan: '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/>',
+  maximize: '<path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/>',
+  printer: '<path d="M6 9V2h12v7"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
+  box: '<path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z"/><path d="m3.3 7 8.7 5 8.7-5"/><path d="M12 22V12"/>',
+  palette: '<circle cx="13.5" cy="6.5" r=".5"/><circle cx="17.5" cy="10.5" r=".5"/><circle cx="8.5" cy="7.5" r=".5"/><circle cx="6.5" cy="12.5" r=".5"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  info: '<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>',
+  grip: '<circle cx="9" cy="5" r="1"/><circle cx="9" cy="12" r="1"/><circle cx="9" cy="19" r="1"/><circle cx="15" cy="5" r="1"/><circle cx="15" cy="12" r="1"/><circle cx="15" cy="19" r="1"/>',
+  check: '<path d="M20 6 9 17l-5-5"/>',
+  users: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  rotate: '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  locate: '<circle cx="12" cy="12" r="3"/><path d="M12 2v4"/><path d="M12 18v4"/><path d="M2 12h4"/><path d="M18 12h4"/>',
+  upload: '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m17 8-5-5-5 5"/><path d="M12 3v12"/>',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+  arrow: '<path d="m12 19-7-7 7-7"/><path d="M19 12H5"/>',
+  undo: '<path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/>',
+  chevron: '<path d="m18 15-6-6-6 6"/>',
+  move: '<path d="M5 9l-3 3 3 3"/><path d="M9 5l3-3 3 3"/><path d="M15 19l-3 3-3-3"/><path d="M19 9l3 3-3 3"/><path d="M2 12h20"/><path d="M12 2v20"/>',
+};
+const icon = (name, cls = "h-4 w-4") =>
+  `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name]}</svg>`;
+const hydrateIcons = (root = document) =>
+  root.querySelectorAll("[data-icon]").forEach((el) => { if (!el.firstChild) el.innerHTML = icon(el.dataset.icon); });
+
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+/* =====================================================================
+   Sample data — 36 tables placed exactly like the iPlan sketch
+   (world units = pixels of the iPlan screenshot, so a real sketch lines up 1:1)
+   ===================================================================== */
+const CATS = [
+  { key: "gm", label: "צד חתן · משפחה", color: "#e9c46a" },
+  { key: "gf", label: "צד חתן · חברים", color: "#7fb8e6" },
+  { key: "ga", label: "צד חתן · צבא", color: "#9cc58a" },
+  { key: "gw", label: "צד חתן · עבודה", color: "#5fc7b8" },
+  { key: "bm", label: "צד כלה · משפחה", color: "#f29bb1" },
+  { key: "bf", label: "צד כלה · חברים", color: "#b9a3e8" },
+  { key: "bw", label: "צד כלה · עבודה", color: "#f2a46b" },
+  { key: "sep", label: "שולחן בהפרדה", color: "#d9d4ca" },
+];
+const CAT = Object.fromEntries(CATS.map((c) => [c.key, c]));
+const SHAPES = {
+  round: { label: "עגול", w: 36, h: 36 },
+  square: { label: "מרובע", w: 32, h: 32 },
+  rect: { label: "מלבני", w: 50, h: 22 },
+  knight: { label: "אבירים", w: 86, h: 20 },
+};
+const FINISH = { linen: "מפה לבנה", wood: "עץ" };
+const capFor = (shape) => (shape === "knight" ? 24 : 12);
+
+const LAYOUT = [
+  [19, 178, 225, "square", "wood"], [18, 242, 225, "round", "wood"], [32, 312, 225, "square", "linen"],
+  [17, 178, 290, "round", "wood"], [15, 242, 290, "square", "wood"], [38, 312, 290, "square", "linen"],
+  [14, 178, 350, "square", "wood"], [16, 242, 350, "square", "linen"], [35, 315, 387, "knight", "wood", 90],
+  [9, 178, 418, "square", "linen"], [10, 242, 418, "square", "linen"],
+  [39, 178, 483, "square", "linen"], [7, 262, 483, "rect", "wood"],
+  [40, 178, 545, "square", "linen"], [8, 262, 545, "rect", "wood"],
+  [23, 510, 225, "round", "wood"], [26, 575, 225, "square", "wood"],
+  [37, 510, 290, "square", "linen"], [27, 575, 290, "round", "wood"],
+  [36, 510, 387, "knight", "wood", 90], [25, 575, 350, "square", "wood"], [12, 575, 418, "square", "linen"],
+  [6, 560, 483, "rect", "wood"], [5, 560, 545, "rect", "wood"],
+  [20, 640, 225, "square", "linen"], [28, 705, 225, "square", "linen"],
+  [24, 640, 290, "square", "wood"], [30, 705, 290, "square", "linen"],
+  [22, 640, 350, "square", "linen"], [21, 705, 350, "square", "linen"],
+  [11, 640, 418, "square", "linen"], [13, 705, 418, "square", "linen"],
+  [29, 640, 483, "square", "linen"], [34, 705, 483, "square", "linen"],
+  [33, 640, 545, "square", "linen"], [31, 705, 545, "square", "linen"],
+];
+let tables = LAYOUT.map(([n, x, y, shape, finish, rot]) => ({ id: n, name: String(n), x, y, shape, finish, rot: rot || 0, cap: capFor(shape) }));
+let decor = [
+  { id: "d1", kind: "bar", label: "בר", x: 412, y: 391, w: 88, h: 62, rot: 0 },
+  { id: "d2", kind: "stand", label: "עמדה", x: 419, y: 646, w: 70, h: 44, rot: 0 },
+];
+
+let seed = 11;
+const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const pick = (a) => a[Math.floor(rnd() * a.length)];
+const SURNAMES = ["כהן", "לוי", "מזרחי", "פרץ", "ביטון", "אברהם", "פרידמן", "אזולאי", "דהן", "אוחיון", "חדד", "גבאי", "שפירא", "רוזן", "גולן", "בן דוד", "עמר", "יוסף", "אלמוג", "שטרן", "קורן", "ברק", "נחום", "סויסה", "טל", "זילבר", "אדרי", "חזן", "מלכה", "רביבו", "אשכנזי", "וקנין"];
+const FIRST = ["דני", "רותם", "יעל", "אבי", "נועה", "משה", "שירה", "איתי", "מיכל", "עומר", "הדס", "רון", "תמר", "אורי", "ליאת", "גיל", "ענבל", "יונתן", "שני", "אלון", "מאיה", "עידו"];
+let rid = 1;
+const records = [];
+function makeRecord(cat, maxSeats = 5) {
+  const r = rnd(), s = pick(SURNAMES);
+  let seats, name;
+  if (r < 0.34 && maxSeats >= 3) { seats = Math.min(maxSeats, 3 + Math.floor(rnd() * 3)); name = `משפחת ${s}`; }
+  else if (r < 0.76 && maxSeats >= 2) { seats = 2; name = `${pick(FIRST)} ו${pick(FIRST)} ${s}`; }
+  else { seats = 1; name = `${pick(FIRST)} ${s}`; }
+  const rec = { id: rid++, name, seats, cat, table: null };
+  records.push(rec);
+  return rec;
+}
+const PLAN = { gm: [19, 18, 17, 15], gf: [32, 38, 16, 35], ga: [9, 10, 39], gw: [7, 8, 14], bm: [23, 26, 27, 25, 24, 20], bf: [28, 30, 22, 21, 36, 37], bw: [11, 13, 29], sep: [12] };
+const PARTIAL = { 35: 16, 36: 14, 8: 7, 39: 5, 29: 6, 13: 9, 12: 4, 21: 10, 16: 8, 37: 11 };
+for (const [cat, ids] of Object.entries(PLAN)) {
+  for (const id of ids) {
+    const t = tables.find((x) => x.id === id);
+    const target = PARTIAL[id] ?? t.cap;
+    let used = 0;
+    while (used < target) { const rec = makeRecord(cat, target - used); rec.table = id; used += rec.seats; }
+  }
+  const extra = cat === "sep" ? 2 : 4 + Math.floor(rnd() * 4);
+  for (let i = 0; i < extra; i++) makeRecord(cat);
+}
+
+/* =====================================================================
+   State + derived values
+   ===================================================================== */
+const state = {
+  view: "map", mode: "normal", panelTab: "waiting", selected: null, assignRec: null, addTo: null,
+  colorBy: "occupancy", tilt: false, editSel: null, waitQuery: "", waitCat: "all", underlay: null, underlayOpacity: 0.55,
+};
+const HALL = { x: 100, y: 176, w: 666, h: 516 };
+function fitVB() {
+  const r = $("#mapWrap").getBoundingClientRect();
+  const top = 66, bottom = 54, side = 12;
+  const s = Math.max(HALL.w / (r.width - side * 2), HALL.h / (r.height - top - bottom));
+  return { x: HALL.x + HALL.w / 2 - (r.width * s) / 2, y: HALL.y - top * s, w: r.width * s, h: r.height * s };
+}
+let vb = { x: 96, y: 168, w: 680, h: 530 };
+
+const tableById = (id) => tables.find((t) => t.id === id);
+const seatedIn = (id) => records.filter((r) => r.table === id);
+const used = (id) => seatedIn(id).reduce((s, r) => s + r.seats, 0);
+const fits = (rec, t) => used(t.id) + rec.seats <= t.cap;
+const waiting = () => records.filter((r) => r.table == null);
+function status(t) {
+  const u = used(t.id);
+  if (u === 0) return "empty";
+  if (u > t.cap) return "over";
+  return u === t.cap ? "full" : "partial";
+}
+const STATUS = {
+  empty: { label: "ריק", ring: "#cbd5e1", text: "#64748b", chip: "bg-slate-100 text-slate-600" },
+  partial: { label: "חלקי", ring: "#cca85e", text: "#8f7136", chip: "bg-gold-100 text-gold-700" },
+  full: { label: "מלא", ring: "#8a9a6f", text: "#586843", chip: "bg-sage-100 text-sage-700" },
+  over: { label: "חריגה", ring: "#e11d48", text: "#be123c", chip: "bg-rose-100 text-rose-700" },
+};
+
+/* =====================================================================
+   SVG — the hall
+   ===================================================================== */
+const svg = $("#map");
+const NS = "http://www.w3.org/2000/svg";
+
+function palm(x, y, s = 1) {
+  let leaves = "";
+  for (let i = 0; i < 8; i++) {
+    const a = i * 45 + (x % 20);
+    leaves += `<ellipse cx="0" cy="-11" rx="4.2" ry="12" transform="rotate(${a})" fill="url(#leaf)"/>`;
+  }
+  return `<g transform="translate(${x} ${y}) scale(${s})" filter="url(#softShadow)">${leaves}<circle r="3" fill="#3f6b2f"/></g>`;
+}
+function steps(x, y, w, h, n, vertical, fill, line) {
+  let s = `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`;
+  for (let i = 1; i < n; i++) {
+    s += vertical
+      ? `<line x1="${x}" x2="${x + w}" y1="${y + (h / n) * i}" y2="${y + (h / n) * i}" stroke="${line}" stroke-width="1"/>`
+      : `<line y1="${y}" y2="${y + h}" x1="${x + (w / n) * i}" x2="${x + (w / n) * i}" stroke="${line}" stroke-width="1"/>`;
+  }
+  return s;
+}
+
+function hallMarkup() {
+  const columns = [122, 215, 342, 428, 535, 612, 700].map((x) => `<rect x="${x - 4}" y="179" width="8" height="7" rx="1" fill="#16181b"/>`).join("");
+  const counters = Array.from({ length: 6 }, (_, i) => `<rect x="114" y="${352 + i * 38}" width="22" height="34" rx="2" fill="url(#lightWood)" stroke="#b88c55" stroke-width=".8" filter="url(#softShadow)"/>`).join("");
+  const palms = [[62, 205, 1.15], [80, 300, 1], [58, 395, 1.2], [84, 470, 0.95], [60, 560, 1.1], [80, 660, 1.2], [55, 740, 1], [786, 215, 1.1], [792, 305, 1], [781, 395, 1.2], [793, 485, 1], [782, 575, 1.15], [790, 665, 1.05], [785, 745, 1]]
+    .map(([x, y, s]) => palm(x, y, s)).join("");
+  return `
+  <defs>
+    <pattern id="tiles" width="22" height="22" patternUnits="userSpaceOnUse"><rect width="22" height="22" fill="#4a4d53"/><path d="M22 0H0V22" fill="none" stroke="#3d4045" stroke-width="1"/></pattern>
+    <pattern id="planks" width="10" height="64" patternUnits="userSpaceOnUse"><rect width="10" height="64" fill="#d8b281"/><path d="M9.6 0V64" stroke="#c49d6a" stroke-width=".7"/><path d="M0 41H10" stroke="#c49d6a" stroke-width=".5"/></pattern>
+    <pattern id="paving" width="44" height="44" patternUnits="userSpaceOnUse"><rect width="44" height="44" fill="#e6e1d7"/><path d="M44 0H0V44" fill="none" stroke="#dbd5c9" stroke-width="1"/></pattern>
+    <pattern id="editGrid" width="10" height="10" patternUnits="userSpaceOnUse"><path d="M10 0H0V10" fill="none" stroke="rgba(255,255,255,.12)" stroke-width=".6"/></pattern>
+    <linearGradient id="woodTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#cf975c"/><stop offset="1" stop-color="#a4693a"/></linearGradient>
+    <radialGradient id="woodRound" cx=".4" cy=".35" r=".75"><stop offset="0" stop-color="#d9a56b"/><stop offset="1" stop-color="#a66a38"/></radialGradient>
+    <linearGradient id="lightWood" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#e6c592"/><stop offset="1" stop-color="#cfa56c"/></linearGradient>
+    <linearGradient id="linenTop" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#f3eee4"/></linearGradient>
+    <radialGradient id="leaf" cx=".5" cy=".2" r=".9"><stop offset="0" stop-color="#9ccc65"/><stop offset="1" stop-color="#4f8a35"/></radialGradient>
+    <filter id="shadow" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="1.4" dy="2.4" stdDeviation="1.8" flood-color="#000" flood-opacity=".5"/></filter>
+    <filter id="softShadow" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="1" dy="1.6" stdDeviation="1.4" flood-color="#000" flood-opacity=".28"/></filter>
+    <filter id="glow" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="2.6" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+  </defs>
+  <rect x="-400" y="-300" width="1700" height="1500" fill="url(#paving)"/>
+  <rect x="30" y="150" width="78" height="630" fill="#d4dfc6"/>
+  <rect x="758" y="150" width="70" height="630" fill="#d4dfc6"/>
+  <rect x="104" y="179" width="658" height="508" rx="2" fill="#1d1f23"/>
+  <rect x="108" y="183" width="650" height="500" fill="url(#tiles)"/>
+  <path d="M598 196H752V660H702V598H598Z" fill="url(#planks)"/>
+  <path d="M598 196V598" stroke="rgba(0,0,0,.35)" stroke-width="2"/>
+  <rect x="584" y="232" width="14" height="98" fill="url(#lightWood)"/><rect x="584" y="440" width="14" height="140" fill="url(#lightWood)"/>
+  <line x1="603" y1="199.5" x2="748" y2="199.5" stroke="#fbf7ef" stroke-width="3" stroke-dasharray="1.6 2.4"/>
+  <rect x="752" y="205" width="5" height="370" fill="#dfe6ec"/>
+  ${columns}
+  ${counters}
+  <text x="125" y="466" transform="rotate(90 125 466)" text-anchor="middle" font-size="7" font-weight="700" fill="#7a5530" font-family="Heebo">עמדות אוכל</text>
+  <rect x="132" y="594" width="38" height="44" fill="none" stroke="#e3c493" stroke-width="3"/>
+  <rect x="220" y="671" width="290" height="11" rx="3" fill="#191919"/>
+  <rect x="108" y="687" width="600" height="86" fill="#d2cdc3"/>
+  <rect x="212" y="724" width="200" height="34" rx="2" fill="#f6f4ef" stroke="#e3dfd6"/>
+  <g>${steps(702, 662, 54, 106, 9, true, "#9b6237", "#7a4a27")}</g>
+  <text x="729" y="722" text-anchor="middle" font-size="9" font-weight="800" fill="#fff" font-family="Heebo">כניסה</text>
+  <path d="M729 703l-4 5h8z" fill="#fff"/>
+  <g>${steps(82, 520, 22, 80, 8, true, "#cbc6bc", "#a9a398")}</g>
+  <text x="70" y="560" transform="rotate(90 70 560)" text-anchor="middle" font-size="7" font-weight="700" fill="#6b665d" font-family="Heebo">מדרגות</text>
+  <text x="676" y="626" text-anchor="middle" font-size="7" font-weight="700" fill="#8a6237" letter-spacing=".5" font-family="Heebo" opacity=".8">דק עץ</text>
+  ${palms}
+  <rect id="editGridRect" x="108" y="183" width="650" height="500" fill="url(#editGrid)" visibility="hidden"/>
+  <image id="underlay" x="0" y="0" width="813" height="768" preserveAspectRatio="none" visibility="hidden"/>
+  <g id="decorLayer"></g>
+  <g id="tableLayer"></g>`;
+}
+
+/* chair positions around a table, in the table's own (unrotated) frame, clockwise */
+function spread(n, len) { return n === 1 ? [0] : Array.from({ length: n }, (_, i) => -len / 2 + (i * len) / (n - 1)); }
+function chairSlots(t) {
+  const { w, h } = SHAPES[t.shape];
+  const off = 6.2;
+  if (t.shape === "round") {
+    return Array.from({ length: t.cap }, (_, i) => {
+      const a = (-90 + (i * 360) / t.cap) * (Math.PI / 180);
+      const r = w / 2 + off;
+      return [Math.cos(a) * r, Math.sin(a) * r, (i * 360) / t.cap];
+    });
+  }
+  const [nLong, nEnd] = t.shape === "square" ? [t.cap / 4, t.cap / 4] : t.shape === "rect" ? [(t.cap - 4) / 2, 2] : [(t.cap - 4) / 2, 2];
+  const xs = spread(nLong, w * (t.shape === "square" ? 0.7 : 0.82));
+  const ys = spread(nEnd, h * (t.shape === "square" ? 0.7 : 0.5));
+  const top = xs.map((x) => [x, -(h / 2 + off), 0]);
+  const right = ys.map((y) => [w / 2 + off, y, 90]);
+  const bottom = [...xs].reverse().map((x) => [x, h / 2 + off, 180]);
+  const left = [...ys].reverse().map((y) => [-(w / 2 + off), y, 270]);
+  return [...top, ...right, ...bottom, ...left];
+}
+
+function tableShape(t, pad, attrs) {
+  const { w, h } = SHAPES[t.shape];
+  return t.shape === "round"
+    ? `<circle r="${w / 2 + pad}" ${attrs}/>`
+    : `<rect x="${-w / 2 - pad}" y="${-h / 2 - pad}" width="${w + pad * 2}" height="${h + pad * 2}" rx="${3 + pad}" ${attrs}/>`;
+}
+
+function tableMarkup(t) {
+  const st = status(t);
+  const seated = seatedIn(t.id);
+  const owners = seated.flatMap((r) => Array(r.seats).fill(r));
+  const slots = chairSlots(t);
+  const chairs = slots.map(([x, y, a], i) => {
+    const owner = owners[i];
+    let fill = "#2a2c31", stroke = "rgba(255,255,255,.22)";
+    if (owner) {
+      if (state.colorBy === "group") { fill = CAT[owner.cat].color; stroke = "rgba(0,0,0,.35)"; }
+      else { fill = st === "over" ? "#fb7185" : "#ecd8ae"; stroke = st === "over" ? "#9f1239" : "#a57f3f"; }
+    }
+    return `<rect x="-3.2" y="-2.8" width="6.4" height="5.6" rx="2" transform="translate(${x.toFixed(2)} ${y.toFixed(2)}) rotate(${a})" fill="${fill}" stroke="${stroke}" stroke-width=".7"/>`;
+  }).join("");
+  const top = t.finish === "wood" ? (t.shape === "round" ? "url(#woodRound)" : "url(#woodTop)") : "url(#linenTop)";
+  const edge = t.finish === "wood" ? "#7f4f26" : "#e2d8c6";
+  const numColor = t.finish === "wood" ? "#fffaf0" : "#334155";
+  const occColor = t.finish === "wood" ? "rgba(255,250,240,.85)" : STATUS[st].text;
+  const u = used(t.id);
+  const statusRing = st === "empty" ? "" : tableShape(t, 2.2, `fill="none" stroke="${STATUS[st].ring}" stroke-width="1.6"`);
+  const label = `שולחן ${t.name}, ${u} מתוך ${t.cap} מקומות${seated.length ? ": " + seated.map((r) => r.name).join(", ") : ""}`;
+  return `
+  <g class="tbl" data-table="${t.id}" tabindex="0" role="button" aria-label="${esc(label)}" transform="translate(${t.x} ${t.y})">
+    <g class="lift">
+      <g transform="rotate(${t.rot})">
+        ${tableShape(t, 11, 'class="ring-fit" fill="rgba(163,177,138,.22)" stroke="#a3b18a" stroke-width="1.6" stroke-dasharray="3 2.5"')}
+        ${tableShape(t, 11, 'class="ring-ok" fill="rgba(163,177,138,.35)" stroke="#6f8055" stroke-width="2.4" filter="url(#glow)"')}
+        ${tableShape(t, 11, 'class="ring-bad" fill="rgba(244,63,94,.22)" stroke="#e11d48" stroke-width="2.4"')}
+        ${tableShape(t, 11, 'class="ring-sel" fill="rgba(201,168,106,.18)" stroke="#e8d4ab" stroke-width="2.6" filter="url(#glow)"')}
+        ${tableShape(t, 11, 'class="ring-match" fill="rgba(125,211,252,.25)" stroke="#7dd3fc" stroke-width="2.6" filter="url(#glow)"')}
+        <g filter="url(#softShadow)">${chairs}</g>
+        ${tableShape(t, 0, `fill="${top}" stroke="${edge}" stroke-width=".9" filter="url(#shadow)"`)}
+        ${statusRing}
+      </g>
+      <text y="${t.shape === "rect" ? -0.5 : -1.5}" text-anchor="middle" font-family="Frank Ruhl Libre" font-weight="900" font-size="${t.shape === "rect" ? 9.5 : 11}" fill="${numColor}">${esc(t.name)}</text>
+      <text y="${t.shape === "rect" ? 7.5 : 8}" text-anchor="middle" font-family="Heebo" font-weight="700" font-size="6.2" fill="${occColor}">${u}/${t.cap}</text>
+    </g>
+  </g>`;
+}
+
+function decorMarkup(d) {
+  const sel = state.mode === "edit" && state.editSel === d.id ? " sel-decor" : "";
+  let body;
+  if (d.kind === "bar") {
+    body = `<rect x="${-d.w / 2}" y="${-d.h / 2}" width="${d.w}" height="${d.h}" rx="3" fill="url(#lightWood)" stroke="#a87a45" filter="url(#shadow)"/>
+      <rect x="${-d.w / 2 + 9}" y="${-d.h / 2 + 9}" width="${d.w - 18}" height="${d.h - 18}" rx="2" fill="#5a5d63"/>
+      <rect x="${-d.w / 2 - 1}" y="-12" width="11" height="24" fill="url(#tiles)"/>`;
+  } else if (d.kind === "dance") {
+    body = `<rect x="${-d.w / 2}" y="${-d.h / 2}" width="${d.w}" height="${d.h}" rx="4" fill="rgba(255,255,255,.08)" stroke="rgba(255,255,255,.55)" stroke-width="1.2" stroke-dasharray="4 3"/>`;
+  } else {
+    body = `<rect x="${-d.w / 2}" y="${-d.h / 2}" width="${d.w}" height="${d.h}" rx="2.5" fill="${d.kind === "stage" ? "#3b3330" : "#c48a52"}" stroke="#e8c999" stroke-width="2.4" filter="url(#shadow)"/>`;
+  }
+  return `<g class="decor${sel}" data-decor="${d.id}" transform="translate(${d.x} ${d.y})">
+    <g transform="rotate(${d.rot})">${body}
+      <rect class="decor-sel" x="${-d.w / 2 - 5}" y="${-d.h / 2 - 5}" width="${d.w + 10}" height="${d.h + 10}" rx="6" fill="none" stroke="#e8d4ab" stroke-width="2" stroke-dasharray="4 3"/>
+    </g>
+    <text y="3" text-anchor="middle" font-family="Heebo" font-weight="800" font-size="${d.kind === "bar" ? 10 : 8}" fill="#fff">${esc(d.label)}</text>
+  </g>`;
+}
+
+function renderMap() {
+  $("#tableLayer").innerHTML = tables.map(tableMarkup).join("");
+  $("#decorLayer").innerHTML = decor.map(decorMarkup).join("");
+  applyTableStates();
+}
+
+/* highlight rings: selection, fitting tables, search matches */
+let searchMatches = new Set();
+let dragHover = null;
+function applyTableStates() {
+  const rec = state.assignRec ? records.find((r) => r.id === state.assignRec) : dragRec;
+  document.querySelectorAll(".tbl").forEach((g) => {
+    const t = tableById(+g.dataset.table);
+    g.classList.toggle("sel", state.selected === t.id && state.mode !== "edit" || state.mode === "edit" && state.editSel === t.id);
+    g.classList.toggle("match", searchMatches.has(t.id));
+    const choosing = !!rec && state.mode !== "edit";
+    g.classList.toggle("fit", choosing && fits(rec, t) && dragHover !== t.id);
+    g.classList.toggle("dim", choosing && !fits(rec, t) && dragHover !== t.id);
+    g.classList.toggle("drop-ok", !!rec && dragHover === t.id && fits(rec, t));
+    g.classList.toggle("drop-bad", !!rec && dragHover === t.id && !fits(rec, t));
+  });
+}
+
+function setViewBox() { svg.setAttribute("viewBox", `${vb.x} ${vb.y} ${vb.w} ${vb.h}`); }
+function animateTo(target, ms = 380) {
+  const from = { ...vb }, t0 = performance.now();
+  const step = (now) => {
+    const k = clamp((now - t0) / ms, 0, 1), e = 1 - Math.pow(1 - k, 3);
+    for (const key of ["x", "y", "w", "h"]) vb[key] = from[key] + (target[key] - from[key]) * e;
+    setViewBox();
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+function zoomBy(f, cx = vb.x + vb.w / 2, cy = vb.y + vb.h / 2, animate = true) {
+  const w = clamp(vb.w * f, 150, 1600); const k = w / vb.w;
+  const next = { x: cx - (cx - vb.x) * k, y: cy - (cy - vb.y) * k, w: vb.w * k, h: vb.h * k };
+  if (animate) animateTo(next, 220); else { vb = next; setViewBox(); }
+}
+function focusTable(t) { animateTo({ x: t.x - 150, y: t.y - 115, w: 300, h: 230 }); }
+function svgPoint(e) { const p = svg.createSVGPoint(); p.x = e.clientX; p.y = e.clientY; return p.matrixTransform(svg.getScreenCTM().inverse()); }
+function pxToUnits() { const r = svg.getBoundingClientRect(); return Math.max(vb.w / r.width, vb.h / r.height); }
+
+/* =====================================================================
+   Panel (desktop column / phone bottom sheet)
+   ===================================================================== */
+const panel = $("#panel");
+const seatsLabel = (n) => (n === 1 ? "מקום 1" : `${n} מק׳`);
+
+function sheetHandle(title, sub) {
+  const rec = state.assignRec ? records.find((r) => r.id === state.assignRec) : null;
+  if (rec) {
+    const n = tables.filter((t) => fits(rec, t)).length;
+    return `<div class="sheet-handle flex w-full shrink-0 items-center gap-3 bg-slate-900 px-4 pb-3 pt-3 text-white">
+      <span class="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-gold-500">${icon("armchair")}</span>
+      <span class="min-w-0 flex-1"><span class="block truncate text-sm font-bold">בחרו שולחן ל${esc(rec.name)}</span><span class="block truncate text-[11px] text-white/70">${seatsLabel(rec.seats)} · ${n} שולחנות פנויים מסומנים בירוק</span></span>
+      <button class="min-h-10 rounded-xl bg-white/15 px-3.5 text-xs font-bold transition hover:bg-white/25" data-action="cancel-assign">ביטול</button></div>`;
+  }
+  return `<button class="sheet-handle flex w-full shrink-0 flex-col items-center gap-1 px-4 pb-2 pt-2.5" data-action="toggle-sheet" aria-label="פתיחה וסגירה של החלונית">
+      <span class="h-1.5 w-11 rounded-full bg-slate-300"></span>
+      <span class="flex w-full items-center justify-between gap-3">
+        <span class="min-w-0 text-start"><span class="block truncate text-sm font-bold text-slate-800">${title}</span><span class="block truncate text-[11px] text-slate-500">${sub}</span></span>
+        <span class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-linen-100 text-slate-600 transition ${panel.dataset.open === "true" ? "rotate-180" : ""}">${icon("chevron")}</span>
+      </span>
+    </button>`;
+}
+function tabs() {
+  const n = waiting().length;
+  const sel = state.selected ? tableById(state.selected) : null;
+  return `<div class="seg mb-3 w-full" role="tablist">
+      <button class="seg-btn flex-1 justify-center ${state.panelTab === "waiting" ? "seg-btn-on" : ""}" data-tab="waiting">${icon("users")} ממתינים לשיבוץ <span class="pill bg-gold-100 text-gold-700">${n}</span></button>
+      <button class="seg-btn flex-1 justify-center ${state.panelTab === "table" ? "seg-btn-on" : ""}" data-tab="table" ${sel ? "" : "disabled"}>${icon("armchair")} ${sel ? `שולחן ${esc(sel.name)}` : "שולחן"}</button>
+    </div>`;
+}
+
+function waitingItems() {
+  const q = state.waitQuery.trim();
+  const list = waiting().filter((r) => (state.waitCat === "all" || r.cat === state.waitCat) && (!q || r.name.includes(q)));
+  if (!list.length) return `<div class="px-4 py-10 text-center text-sm text-slate-500">${waiting().length ? "אין רשומות שמתאימות לחיפוש." : "כל מי שאישרו הגעה כבר משובצים 🎉"}</div>`;
+  const target = state.addTo ? tableById(state.addTo) : null;
+  const groups = CATS.map((c) => [c, list.filter((r) => r.cat === c.key)]).filter(([, rs]) => rs.length);
+  return groups.map(([c, rs]) => `
+    <div class="mb-3">
+      <p class="sticky top-0 z-[1] mb-1.5 flex items-center gap-2 bg-white/95 px-1 py-1 text-[11px] font-bold text-slate-500 backdrop-blur">
+        <span class="h-2.5 w-2.5 rounded-full" style="background:${c.color}"></span>${c.label}
+        <span class="text-slate-400">· ${rs.length} רשומות · ${rs.reduce((s, r) => s + r.seats, 0)} מקומות</span>
+      </p>
+      <ul class="space-y-1.5">${rs.map((r) => {
+        const ok = !target || fits(r, target);
+        const picking = state.assignRec === r.id;
+        return `<li class="group flex items-center gap-2 rounded-2xl border bg-white px-2 py-1.5 shadow-xs transition hover:-translate-y-px hover:shadow-md ${picking ? "border-gold-400 ring-2 ring-gold-200" : "border-slate-200/80 hover:border-gold-300"}">
+          <span class="grid h-9 w-7 shrink-0 cursor-grab touch-none place-items-center rounded-lg text-slate-300 transition group-hover:bg-linen-100 group-hover:text-gold-600 active:cursor-grabbing" data-drag="${r.id}" title="גררו לשולחן במפה">${icon("grip")}</span>
+          <div class="min-w-0 flex-1"><p class="truncate text-sm font-semibold text-slate-800">${esc(r.name)}</p></div>
+          <span class="pill bg-linen-100 text-slate-600 ring-1 ring-linen-300">${seatsLabel(r.seats)}</span>
+          <button class="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-xl px-2.5 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400 disabled:cursor-not-allowed disabled:opacity-35 ${target ? "bg-sage-50 text-sage-700 ring-1 ring-sage-300 hover:bg-sage-100" : "bg-gold-50 text-gold-700 ring-1 ring-gold-200 hover:bg-gold-100"}"
+            data-action="${target ? "add-to" : "pick"}" data-id="${r.id}" ${ok ? "" : "disabled title='אין מספיק מקום בשולחן'"}>${target ? `${icon("plus", "h-3.5 w-3.5")} הוספה` : `שיבוץ ${icon("arrow", "h-3.5 w-3.5")}`}</button>
+        </li>`;
+      }).join("")}</ul>
+    </div>`).join("");
+}
+
+function waitingPanel() {
+  const w = waiting(), seats = w.reduce((s, r) => s + r.seats, 0);
+  const target = state.addTo ? tableById(state.addTo) : null;
+  return `${sheetHandle(target ? `הוספה לשולחן ${esc(target.name)}` : "ממתינים לשיבוץ", target ? `נשארו ${target.cap - used(target.id)} מקומות פנויים` : `${w.length} רשומות · ${seats} מקומות`)}
+    <div class="shrink-0 border-b border-slate-100 px-4 pb-3 lg:pt-4">
+      ${tabs()}
+      ${target ? `<div class="mb-2.5 flex items-center gap-2 rounded-2xl bg-sage-50 px-3 py-2 text-xs text-sage-700 ring-1 ring-sage-200">
+          <span class="min-w-0 flex-1">בוחרים רשומות לשולחן <b>${esc(target.name)}</b> · נשארו <b>${target.cap - used(target.id)}</b> מקומות</span>
+          <button class="btn-secondary min-h-8 px-2.5 text-xs" data-action="done-adding">סיום</button></div>`
+        : `<p class="mb-2.5 text-[11px] leading-5 text-slate-500">גררו רשומה (${icon("grip", "inline h-3 w-3")}) לשולחן, או לחצו ״שיבוץ״ ובחרו שולחן במפה.</p>`}
+      <div class="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
+        <input id="waitSearch" class="field" type="search" placeholder="חיפוש רשומה…" value="${esc(state.waitQuery)}" aria-label="חיפוש ברשומות שממתינות לשיבוץ" />
+        <select id="waitCat" class="field w-auto max-w-[9.5rem] cursor-pointer" aria-label="סינון לפי קבוצה">
+          <option value="all">כל הקבוצות</option>
+          ${CATS.map((c) => `<option value="${c.key}" ${state.waitCat === c.key ? "selected" : ""}>${c.label}</option>`).join("")}
+        </select>
+      </div>
+    </div>
+    <div id="waitList" class="panel-scroll min-h-0 flex-1 overflow-auto px-3 pb-4 pt-2">${waitingItems()}</div>`;
+}
+
+function tablePanel(t) {
+  const u = used(t.id), st = status(t), seated = seatedIn(t.id);
+  const pct = clamp((u / t.cap) * 100, 0, 100);
+  const bar = { empty: "bg-slate-300", partial: "bg-gold-500", full: "bg-sage-500", over: "bg-rose-500" }[st];
+  const moveOptions = (r) => tables.filter((x) => x.id !== t.id && fits(r, x)).sort((a, b) => a.id - b.id)
+    .map((x) => `<option value="${x.id}">שולחן ${esc(x.name)} · ${x.cap - used(x.id)} פנויים</option>`).join("");
+  return `${sheetHandle(`שולחן ${esc(t.name)}`, `${u} מתוך ${t.cap} מקומות · ${STATUS[st].label}`)}
+    <div class="shrink-0 border-b border-slate-100 px-4 pb-4 lg:pt-4">
+      ${tabs()}
+      <div class="flex items-center gap-3">
+        <div class="grid h-16 w-16 shrink-0 place-items-center rounded-2xl ${t.finish === "wood" ? "bg-gradient-to-br from-[#d09a60] to-[#a4693a] text-white" : "bg-gradient-to-br from-white to-linen-100 text-slate-800 ring-1 ring-linen-300"} shadow-md">
+          <span class="font-display text-2xl font-black">${esc(t.name)}</span>
+        </div>
+        <div class="min-w-0 flex-1">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="pill ${STATUS[st].chip}">${STATUS[st].label}</span>
+            <span class="pill bg-white text-slate-500 ring-1 ring-slate-200">${SHAPES[t.shape].label} · ${FINISH[t.finish]}</span>
+          </div>
+          <p class="mt-1.5 text-sm text-slate-600"><b class="text-lg tabular-nums text-slate-800">${u}</b> / ${t.cap} מקומות · <span class="${t.cap - u < 0 ? "text-rose-600" : "text-slate-500"}">${t.cap - u >= 0 ? `${t.cap - u} פנויים` : `${u - t.cap} מעבר לקיבולת`}</span></p>
+          <div class="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-100"><div class="h-full rounded-full ${bar} transition-[width] duration-500" style="width:${pct}%"></div></div>
+        </div>
+      </div>
+    </div>
+    <div class="panel-scroll min-h-0 flex-1 overflow-auto px-3 py-3">
+      ${seated.length ? `<ul class="space-y-1.5">${seated.map((r) => `
+        <li class="rounded-2xl border border-slate-200/80 bg-white px-3 py-2 shadow-xs">
+          <div class="flex items-center gap-2">
+            <span class="h-2.5 w-2.5 shrink-0 rounded-full" style="background:${CAT[r.cat].color}"></span>
+            <div class="min-w-0 flex-1"><p class="truncate text-sm font-semibold text-slate-800">${esc(r.name)}</p><p class="truncate text-[11px] text-slate-500">${CAT[r.cat].label}</p></div>
+            <span class="pill bg-linen-100 text-slate-600 ring-1 ring-linen-300">${seatsLabel(r.seats)}</span>
+            <button class="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-slate-400 transition hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-300" data-action="unseat" data-id="${r.id}" aria-label="הוצאת ${esc(r.name)} מהשולחן" title="הוצאה מהשולחן">${icon("x")}</button>
+          </div>
+          <select class="field mt-2 min-h-9 cursor-pointer bg-linen-50 text-xs" data-move="${r.id}" aria-label="העברת ${esc(r.name)} לשולחן אחר">
+            <option value="">העברה לשולחן אחר…</option>${moveOptions(r)}
+          </select>
+        </li>`).join("")}</ul>`
+      : `<div class="rounded-2xl border border-dashed border-slate-300 bg-slate-50/60 px-4 py-8 text-center">
+          <span class="mx-auto grid h-11 w-11 place-items-center rounded-2xl bg-white text-gold-600 shadow-sm">${icon("armchair", "h-5 w-5")}</span>
+          <p class="mt-2 text-sm font-bold text-slate-700">השולחן עדיין ריק</p>
+          <p class="mt-1 text-xs text-slate-500">הוסיפו רשומות מהרשימה, או גררו אליו רשומה.</p></div>`}
+    </div>
+    <div class="grid shrink-0 grid-cols-[minmax(0,1fr)_auto] gap-2 border-t border-slate-100 bg-white/80 p-3">
+      <button class="btn-primary" data-action="start-add" ${u >= t.cap ? "disabled" : ""}>${icon("plus")} הוספת רשומות לשולחן</button>
+      <button class="btn-icon" data-action="focus-table" title="מרכוז במפה" aria-label="מרכוז השולחן במפה">${icon("locate")}</button>
+    </div>`;
+}
+
+function editPanel() {
+  const t = typeof state.editSel === "number" ? tableById(state.editSel) : null;
+  const d = typeof state.editSel === "string" ? decor.find((x) => x.id === state.editSel) : null;
+  const shapeBtn = (k) => `<button class="flex flex-col items-center gap-1 rounded-2xl border border-slate-200 bg-white px-2 py-2.5 text-[11px] font-semibold text-slate-600 shadow-xs transition hover:-translate-y-px hover:border-gold-400 hover:text-slate-800 hover:shadow-md" data-action="add-table" data-shape="${k}">
+      <svg viewBox="-26 -18 52 36" class="h-7 w-11">${k === "round" ? '<circle r="12" fill="#d9a56b"/>' : k === "square" ? '<rect x="-11" y="-11" width="22" height="22" rx="2" fill="#f3eee4" stroke="#cbbf9f"/>' : k === "rect" ? '<rect x="-18" y="-8" width="36" height="16" rx="2" fill="#d9a56b"/>' : '<rect x="-24" y="-6" width="48" height="12" rx="2" fill="#b98049"/>'}</svg>
+      ${SHAPES[k].label} · ${capFor(k)}</button>`;
+  const decorBtn = (kind, label) => `<button class="rounded-xl border border-slate-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-slate-600 transition hover:border-gold-400 hover:text-slate-800" data-action="add-decor" data-kind="${kind}" data-label="${label}">+ ${label}</button>`;
+  return `${sheetHandle("עריכת סקיצת האולם", t ? `שולחן ${esc(t.name)} נבחר` : d ? `${esc(d.label)} נבחר` : "גררו שולחנות למקום")}
+    <div class="panel-scroll min-h-0 flex-1 space-y-4 overflow-auto px-4 pb-4 lg:pt-4">
+      <div class="rounded-2xl bg-gold-50/70 p-3 text-xs leading-5 text-slate-600 ring-1 ring-gold-200/70">
+        <p class="mb-0.5 font-bold text-slate-800">עריכת הסקיצה</p>
+        גוררים שולחן כדי להזיז אותו, ובוחרים שולחן כדי לשנות מספר, צורה או סיבוב. חיצי המקלדת מזיזים בדיוק. השיבוצים נשארים במקומם.
+      </div>
+
+      <section>
+        <h3 class="mb-2 text-xs font-bold text-slate-500">רקע: הסקיצה של האולם</h3>
+        <div class="grid grid-cols-2 gap-2">
+          <button class="btn-secondary px-2 text-xs" data-action="upload-underlay">${icon("upload")} העלאת סקיצה</button>
+          <button class="btn-secondary px-2 text-xs" data-action="sample-underlay">${icon("image")} הסקיצה מ-iPlan</button>
+        </div>
+        ${state.underlay ? `<label class="mt-2.5 flex items-center gap-3 text-xs text-slate-600">שקיפות
+            <input id="underlayOpacity" type="range" min="0.1" max="1" step="0.05" value="${state.underlayOpacity}" class="flex-1 accent-[#c9a86a]" />
+            <button class="text-rose-600 hover:underline" data-action="clear-underlay">הסרה</button></label>` : `<p class="mt-2 text-[11px] text-slate-400">התמונה מוצגת מתחת לשולחנות כדי להעתיק את המיקומים בדיוק.</p>`}
+      </section>
+
+      <section>
+        <h3 class="mb-2 text-xs font-bold text-slate-500">הוספת שולחן</h3>
+        <div class="grid grid-cols-4 gap-1.5">${["round", "square", "rect", "knight"].map(shapeBtn).join("")}</div>
+        <h3 class="mb-2 mt-3 text-xs font-bold text-slate-500">הוספת אלמנט באולם</h3>
+        <div class="flex flex-wrap gap-1.5">${decorBtn("bar", "בר")}${decorBtn("stage", "במה")}${decorBtn("dance", "רחבת ריקודים")}${decorBtn("stand", "עמדת DJ")}${decorBtn("stand", "חופה")}</div>
+      </section>
+
+      ${t ? `<section class="rounded-2xl border border-gold-200 bg-white p-3 shadow-sm">
+          <h3 class="mb-2.5 flex items-center justify-between text-xs font-bold text-slate-500">השולחן הנבחר <span class="pill bg-gold-100 text-gold-700">${used(t.id)}/${t.cap} משובצים</span></h3>
+          <label class="mb-2.5 block text-[11px] font-medium text-slate-500">מספר / שם השולחן
+            <input class="field mt-1" data-edit="name" value="${esc(t.name)}" maxlength="12" /></label>
+          <p class="mb-1 text-[11px] font-medium text-slate-500">צורה</p>
+          <div class="seg mb-2.5 w-full">${Object.keys(SHAPES).map((k) => `<button class="seg-btn flex-1 justify-center px-1 ${t.shape === k ? "seg-btn-on" : ""}" data-action="set-shape" data-shape="${k}">${SHAPES[k].label}</button>`).join("")}</div>
+          <p class="mb-1 text-[11px] font-medium text-slate-500">גימור</p>
+          <div class="seg mb-3 w-full">${Object.entries(FINISH).map(([k, v]) => `<button class="seg-btn flex-1 justify-center ${t.finish === k ? "seg-btn-on" : ""}" data-action="set-finish" data-finish="${k}">${v}</button>`).join("")}</div>
+          <div class="grid grid-cols-3 gap-2">
+            <button class="btn-secondary px-2 text-xs" data-action="rotate">${icon("rotate")} סיבוב</button>
+            <button class="btn-secondary px-2 text-xs" data-action="duplicate">${icon("copy")} שכפול</button>
+            <button class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2 text-xs font-semibold text-rose-600 transition hover:border-rose-400 hover:bg-rose-100" data-action="delete-table">${icon("trash")} מחיקה</button>
+          </div>
+        </section>` : ""}
+      ${d ? `<section class="rounded-2xl border border-gold-200 bg-white p-3 shadow-sm">
+          <h3 class="mb-2.5 text-xs font-bold text-slate-500">האלמנט הנבחר</h3>
+          <label class="mb-2.5 block text-[11px] font-medium text-slate-500">שם
+            <input class="field mt-1" data-edit="label" value="${esc(d.label)}" maxlength="18" /></label>
+          <div class="grid grid-cols-2 gap-2">
+            <button class="btn-secondary px-2 text-xs" data-action="rotate">${icon("rotate")} סיבוב</button>
+            <button class="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 px-2 text-xs font-semibold text-rose-600 transition hover:border-rose-400 hover:bg-rose-100" data-action="delete-decor">${icon("trash")} מחיקה</button>
+          </div>
+        </section>` : ""}
+    </div>
+    <div class="shrink-0 border-t border-slate-100 bg-white/80 p-3"><button class="btn-primary w-full" data-action="toggle-edit">${icon("check")} סיום עריכה</button></div>`;
+}
+
+function renderPanel() {
+  const focusId = document.activeElement?.id;
+  const caret = document.activeElement?.selectionStart;
+  if (state.mode === "edit") panel.innerHTML = editPanel();
+  else if (state.panelTab === "table" && state.selected) panel.innerHTML = tablePanel(tableById(state.selected));
+  else panel.innerHTML = waitingPanel();
+  if (focusId && $("#" + focusId)) { const el = $("#" + focusId); el.focus(); if (caret != null && el.setSelectionRange) el.setSelectionRange(caret, caret); }
+}
+
+/* =====================================================================
+   Summary, legend, banner, cards
+   ===================================================================== */
+function renderSummary() {
+  const confirmed = records.reduce((s, r) => s + r.seats, 0);
+  const seated = records.filter((r) => r.table != null).reduce((s, r) => s + r.seats, 0);
+  const free = tables.reduce((s, t) => s + Math.max(0, t.cap - used(t.id)), 0);
+  const w = waiting();
+  const tiles = [
+    ["מקומות מאושרים", confirmed, `${records.length} רשומות`, "bg-white/80 text-slate-800 ring-slate-200"],
+    ["שובצו לשולחנות", seated, `${Math.round((seated / confirmed) * 100)}% מהמאושרים`, "bg-sage-50/70 text-sage-800 ring-sage-200"],
+    ["ממתינים לשיבוץ", confirmed - seated, `${w.length} רשומות`, "bg-amber-50/70 text-amber-800 ring-amber-200"],
+    ["מקומות פנויים בשולחנות", free, `${tables.length} שולחנות`, "bg-linen-50 text-slate-700 ring-linen-300"],
+  ];
+  $("#summary").innerHTML = tiles.map(([label, v, sub, tone]) => `
+    <div class="rounded-2xl px-3 py-2 ring-1 sm:py-2.5 ${tone}">
+      <p class="font-display text-xl font-bold tabular-nums leading-none sm:text-[1.7rem]">${v}</p>
+      <p class="mt-1 text-[11px] font-semibold leading-tight opacity-85 sm:text-xs">${label}</p>
+      <p class="hidden text-[11px] leading-tight opacity-60 sm:block">${sub}</p>
+    </div>`).join("");
+}
+
+function renderLegend() {
+  const el = $("#legend");
+  if (state.colorBy === "group") {
+    el.innerHTML = `<p class="mb-1 text-[10px] font-bold text-slate-400">מקרא קבוצות</p><div class="flex max-w-[34rem] flex-wrap gap-x-3 gap-y-1">${CATS.map((c) => `<span class="inline-flex items-center gap-1.5 text-[11px] text-slate-600"><span class="h-2.5 w-2.5 rounded-[3px] ring-1 ring-black/10" style="background:${c.color}"></span>${c.label}</span>`).join("")}</div>`;
+  } else {
+    const counts = { empty: 0, partial: 0, full: 0, over: 0 };
+    tables.forEach((t) => counts[status(t)]++);
+    el.innerHTML = `<div class="flex flex-wrap items-center gap-x-3 gap-y-1">${["full", "partial", "empty", "over"].filter((k) => k !== "over" || counts.over).map((k) => `
+      <span class="inline-flex items-center gap-1.5 text-[11px] text-slate-600"><span class="h-2.5 w-2.5 rounded-full ring-2" style="--tw-ring-color:${STATUS[k].ring};background:${k === "empty" ? "#fff" : STATUS[k].ring}"></span>${STATUS[k].label} <b class="tabular-nums text-slate-800">${counts[k]}</b></span>`).join("")}</div>`;
+  }
+}
+
+function renderBanner() {
+  const el = $("#assignBanner");
+  const rec = state.assignRec ? records.find((r) => r.id === state.assignRec) : null;
+  if (!rec || state.mode === "edit") { el.classList.add("hidden"); el.innerHTML = ""; return; }
+  const n = tables.filter((t) => fits(rec, t)).length;
+  el.classList.remove("hidden");
+  el.innerHTML = `<div class="toast flex items-center gap-3 rounded-2xl bg-slate-900/90 px-3.5 py-2.5 text-white shadow-xl backdrop-blur">
+      <span class="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-gold-500/90">${icon("armchair")}</span>
+      <div class="min-w-0 flex-1"><p class="truncate text-sm font-bold">בחרו שולחן ל${esc(rec.name)}</p>
+        <p class="text-[11px] text-white/70">${seatsLabel(rec.seats)} · ${n} שולחנות פנויים מסומנים בירוק</p></div>
+      <button class="min-h-9 rounded-xl bg-white/15 px-3 text-xs font-bold transition hover:bg-white/25" data-action="cancel-assign">ביטול</button></div>`;
+}
+
+function renderCards() {
+  $("#cardsGrid").innerHTML = [...tables].sort((a, b) => a.id - b.id).map((t) => {
+    const u = used(t.id), st = status(t), seated = seatedIn(t.id);
+    return `<div class="rounded-3xl border border-slate-200/70 bg-white/70 p-4">
+      <div class="mb-2 flex items-center gap-2.5">
+        <span class="grid h-10 w-10 place-items-center rounded-2xl ${t.cap === 24 ? "bg-gradient-to-br from-gold-300 to-gold-500 text-white" : "bg-sage-50 text-sage-600"}">${icon("armchair")}</span>
+        <p class="flex-1 font-display text-lg font-bold text-slate-800">שולחן ${esc(t.name)}</p>
+        <span class="pill ${STATUS[st].chip}">${u}/${t.cap}</span>
+      </div>
+      <p class="line-clamp-2 text-xs text-slate-500">${seated.map((r) => esc(r.name)).join(" · ") || "עדיין ריק"}</p>
+    </div>`;
+  }).join("");
+}
+
+function renderAll() { renderMap(); renderPanel(); renderSummary(); renderLegend(); renderBanner(); if (state.view === "cards") renderCards(); }
+
+/* =====================================================================
+   Actions
+   ===================================================================== */
+function toast(msg, undo) {
+  const el = document.createElement("div");
+  el.className = "toast pointer-events-auto flex items-center gap-3 rounded-2xl bg-slate-900/92 px-4 py-2.5 text-sm text-white shadow-xl";
+  el.innerHTML = `<span class="text-gold-200">${icon("check")}</span><span>${msg}</span>${undo ? `<button class="rounded-lg bg-white/15 px-2.5 py-1 text-xs font-bold transition hover:bg-white/25">${icon("undo", "inline h-3.5 w-3.5")} ביטול</button>` : ""}`;
+  if (undo) el.querySelector("button").onclick = () => { undo(); el.remove(); };
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), 4200);
+}
+function errorToast(msg) {
+  const el = document.createElement("div");
+  el.className = "toast pointer-events-auto flex items-center gap-2 rounded-2xl bg-rose-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xl";
+  el.innerHTML = `${icon("info")}<span>${msg}</span>`;
+  $("#toasts").appendChild(el);
+  setTimeout(() => el.remove(), 3200);
+}
+
+function seat(rec, t) {
+  if (!fits(rec, t)) { errorToast(`בשולחן ${t.name} נשארו רק ${t.cap - used(t.id)} מקומות — ${rec.name} צריכים ${rec.seats}`); return false; }
+  const prev = rec.table;
+  rec.table = t.id;
+  toast(`${esc(rec.name)} שובצו לשולחן ${esc(t.name)}`, () => { rec.table = prev; renderAll(); });
+  return true;
+}
+
+function selectTable(id, { focus = false, openSheet = true } = {}) {
+  state.selected = id; state.panelTab = "table"; state.addTo = null;
+  if (openSheet) panel.dataset.open = "true";
+  renderPanel(); applyTableStates();
+  if (focus) focusTable(tableById(id));
+}
+
+function onTableActivate(id) {
+  const t = tableById(id);
+  if (state.mode === "edit") { state.editSel = id; renderPanel(); applyTableStates(); return; }
+  if (state.assignRec) {
+    const rec = records.find((r) => r.id === state.assignRec);
+    if (seat(rec, t)) { state.assignRec = null; state.selected = t.id; state.panelTab = "table"; renderAll(); }
+    return;
+  }
+  selectTable(id);
+}
+
+function setView(v) {
+  state.view = v;
+  document.querySelectorAll("[data-view]").forEach((b) => { b.classList.toggle("seg-btn-on", b.dataset.view === v); b.setAttribute("aria-selected", b.dataset.view === v); });
+  $("#workspace").hidden = v !== "map";
+  $("#cardsView").hidden = v !== "cards";
+  $("#editBtn").hidden = v !== "map";
+  if (v === "cards") renderCards();
+}
+
+function setEdit(on) {
+  state.mode = on ? "edit" : "normal";
+  state.assignRec = null; state.editSel = null;
+  if (on && state.tilt) toggleTilt();
+  $("#editGridRect").setAttribute("visibility", on ? "visible" : "hidden");
+  svg.classList.toggle("editing", on);
+  $("#editBtn").classList.toggle("btn-icon-on", on);
+  $("#editBtn span:last-child").textContent = on ? "עורכים את הסקיצה" : "עריכת סקיצה";
+  panel.dataset.open = on ? "true" : "false";
+  renderAll();
+}
+function toggleTilt() {
+  state.tilt = !state.tilt;
+  $("#scene").classList.toggle("tilt", state.tilt);
+  const b = $('[data-action="tilt"]'); b.classList.toggle("btn-icon-on", state.tilt); b.setAttribute("aria-pressed", state.tilt);
+}
+function setUnderlay(href) {
+  state.underlay = href;
+  const img = $("#underlay");
+  if (href) { img.setAttribute("href", href); img.setAttribute("visibility", "visible"); img.setAttribute("opacity", state.underlayOpacity); }
+  else img.setAttribute("visibility", "hidden");
+  renderPanel();
+}
+
+document.addEventListener("click", (e) => {
+  const tab = e.target.closest("[data-tab]");
+  if (tab && !tab.disabled) { state.panelTab = tab.dataset.tab; if (tab.dataset.tab === "waiting") state.addTo = null; renderPanel(); return; }
+  const view = e.target.closest("[data-view]");
+  if (view) { setView(view.dataset.view); return; }
+  const color = e.target.closest("[data-color]");
+  if (color) { state.colorBy = color.dataset.color; syncColorButtons(); renderMap(); renderLegend(); return; }
+  const a = e.target.closest("[data-action]");
+  if (!a || a.disabled) return;
+  const id = +a.dataset.id;
+  const sel = state.selected ? tableById(state.selected) : null;
+  const et = typeof state.editSel === "number" ? tableById(state.editSel) : null;
+  const ed = typeof state.editSel === "string" ? decor.find((x) => x.id === state.editSel) : null;
+  switch (a.dataset.action) {
+    case "toggle-sheet": panel.dataset.open = panel.dataset.open === "true" ? "false" : "true"; renderPanel(); break;
+    case "close-guide": $("#guide").open = false; break;
+    case "toggle-edit": setEdit(state.mode !== "edit"); break;
+    case "pick":
+      state.assignRec = state.assignRec === id ? null : id;
+      panel.dataset.open = "false";
+      renderPanel(); renderBanner(); applyTableStates(); break;
+    case "cancel-assign": state.assignRec = null; renderPanel(); renderBanner(); applyTableStates(); break;
+    case "add-to": {
+      const rec = records.find((r) => r.id === id), t = tableById(state.addTo);
+      if (seat(rec, t)) { if (used(t.id) >= t.cap) { state.addTo = null; state.panelTab = "table"; } renderAll(); }
+      break;
+    }
+    case "start-add": state.addTo = state.selected; state.panelTab = "waiting"; renderPanel(); break;
+    case "done-adding": state.addTo = null; state.panelTab = "table"; renderPanel(); break;
+    case "unseat": {
+      const rec = records.find((r) => r.id === id), prev = rec.table;
+      rec.table = null;
+      toast(`${esc(rec.name)} חזרו לממתינים`, () => { rec.table = prev; renderAll(); });
+      renderAll(); break;
+    }
+    case "focus-table": if (sel) focusTable(sel); panel.dataset.open = "false"; renderPanel(); break;
+    case "zoom-in": zoomBy(0.75); break;
+    case "zoom-out": zoomBy(1.33); break;
+    case "fit": animateTo(fitVB()); break;
+    case "tilt": if (state.mode === "edit") { errorToast("בזמן עריכה המפה נשארת במבט מלמעלה"); break; } toggleTilt(); break;
+    case "print": window.print(); break;
+    case "fullscreen": {
+      const ws = $("#workspace");
+      if (document.fullscreenElement) document.exitFullscreen(); else ws.requestFullscreen?.();
+      break;
+    }
+    case "upload-underlay": $("#underlayFile").click(); break;
+    case "sample-underlay": setUnderlay("assets/iplan-hall-sketch.png"); break;
+    case "clear-underlay": setUnderlay(null); break;
+    case "add-table": {
+      const shape = a.dataset.shape;
+      const next = Math.max(...tables.map((t) => t.id)) + 1;
+      const t = { id: next, name: String(next), x: Math.round(vb.x + vb.w / 2), y: Math.round(vb.y + vb.h / 2), shape, finish: shape === "square" ? "linen" : "wood", rot: shape === "knight" ? 90 : 0, cap: capFor(shape) };
+      tables.push(t); state.editSel = t.id; renderAll();
+      toast(`נוסף שולחן ${t.name} — גררו אותו למקום`);
+      break;
+    }
+    case "add-decor": {
+      const kind = a.dataset.kind;
+      const size = kind === "dance" ? [120, 90] : kind === "stage" ? [110, 40] : kind === "bar" ? [88, 62] : [60, 34];
+      const d = { id: "d" + Date.now(), kind, label: a.dataset.label, x: Math.round(vb.x + vb.w / 2), y: Math.round(vb.y + vb.h / 2), w: size[0], h: size[1], rot: 0 };
+      decor.push(d); state.editSel = d.id; renderAll(); break;
+    }
+    case "set-shape": if (et) { et.shape = a.dataset.shape; et.cap = capFor(et.shape); if (et.shape === "knight" && !et.rot) et.rot = 90; renderAll(); } break;
+    case "set-finish": if (et) { et.finish = a.dataset.finish; renderAll(); } break;
+    case "rotate": if (et) { et.rot = (et.rot + 45) % 180; renderAll(); } else if (ed) { ed.rot = (ed.rot + 90) % 180; renderAll(); } break;
+    case "duplicate": if (et) {
+      const next = Math.max(...tables.map((t) => t.id)) + 1;
+      tables.push({ ...et, id: next, name: String(next), x: et.x + 40, y: et.y });
+      state.editSel = next; renderAll();
+    } break;
+    case "delete-table": if (et) {
+      const n = seatedIn(et.id).length;
+      if (n && !confirm(`בשולחן ${et.name} יושבות ${n} רשומות. למחוק אותו? הרשומות יחזרו לממתינים.`)) break;
+      records.forEach((r) => { if (r.table === et.id) r.table = null; });
+      tables = tables.filter((t) => t !== et); state.editSel = null; if (state.selected === et.id) state.selected = null; renderAll();
+    } break;
+    case "delete-decor": if (ed) { decor = decor.filter((x) => x !== ed); state.editSel = null; renderAll(); } break;
+  }
+});
+
+document.addEventListener("input", (e) => {
+  if (e.target.id === "waitSearch") { state.waitQuery = e.target.value; $("#waitList").innerHTML = waitingItems(); }
+  if (e.target.id === "underlayOpacity") { state.underlayOpacity = +e.target.value; $("#underlay").setAttribute("opacity", state.underlayOpacity); }
+  if (e.target.dataset.edit === "name") { const t = tableById(state.editSel); if (t) { t.name = e.target.value.trim() || String(t.id); renderMap(); } }
+  if (e.target.dataset.edit === "label") { const d = decor.find((x) => x.id === state.editSel); if (d) { d.label = e.target.value; renderMap(); } }
+});
+document.addEventListener("change", (e) => {
+  if (e.target.id === "waitCat") { state.waitCat = e.target.value; $("#waitList").innerHTML = waitingItems(); }
+  if (e.target.dataset.move) {
+    const rec = records.find((r) => r.id === +e.target.dataset.move), t = tableById(+e.target.value);
+    if (rec && t) { const prev = rec.table; rec.table = t.id; toast(`${esc(rec.name)} עברו לשולחן ${esc(t.name)}`, () => { rec.table = prev; renderAll(); }); renderAll(); }
+  }
+});
+$("#underlayFile").addEventListener("change", (e) => { const f = e.target.files?.[0]; if (f) setUnderlay(URL.createObjectURL(f)); e.target.value = ""; });
+
+function syncColorButtons() { document.querySelectorAll("[data-color]").forEach((b) => b.classList.toggle("seg-btn-on", b.dataset.color === state.colorBy)); }
+
+/* =====================================================================
+   Map gestures: pan, wheel/pinch zoom, click, hover, edit-drag
+   ===================================================================== */
+const pointers = new Map();
+let gesture = null;
+const tooltip = $("#tooltip");
+
+svg.addEventListener("pointerdown", (e) => {
+  pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  svg.setPointerCapture(e.pointerId);
+  hideTooltip();
+  if (pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    gesture = { kind: "pinch", dist: Math.hypot(a.x - b.x, a.y - b.y) };
+    return;
+  }
+  const tg = e.target.closest(".tbl"), dg = e.target.closest(".decor");
+  if (state.mode === "edit" && (tg || dg)) {
+    const item = tg ? tableById(+tg.dataset.table) : decor.find((x) => x.id === dg.dataset.decor);
+    state.editSel = tg ? item.id : item.id;
+    const p = svgPoint(e);
+    gesture = { kind: "move", item, dx: p.x - item.x, dy: p.y - item.y, moved: false };
+    renderPanel(); applyTableStates(); renderMap();
+    return;
+  }
+  gesture = { kind: "pan", sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, table: tg ? +tg.dataset.table : null };
+});
+
+svg.addEventListener("pointermove", (e) => {
+  if (pointers.has(e.pointerId)) pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (!gesture) { hoverTooltip(e); return; }
+  if (gesture.kind === "pinch" && pointers.size === 2) {
+    const [a, b] = [...pointers.values()];
+    const dist = Math.hypot(a.x - b.x, a.y - b.y);
+    const mid = svgPoint({ clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 });
+    zoomBy(gesture.dist / dist, mid.x, mid.y, false);
+    gesture.dist = dist;
+  } else if (gesture.kind === "move") {
+    const p = svgPoint(e);
+    gesture.item.x = Math.round((p.x - gesture.dx) / 2.5) * 2.5;
+    gesture.item.y = Math.round((p.y - gesture.dy) / 2.5) * 2.5;
+    gesture.moved = true;
+    const g = svg.querySelector(`[data-table="${gesture.item.id}"], [data-decor="${gesture.item.id}"]`);
+    if (g) g.setAttribute("transform", `translate(${gesture.item.x} ${gesture.item.y})`);
+  } else if (gesture.kind === "pan") {
+    if (Math.hypot(e.clientX - gesture.sx, e.clientY - gesture.sy) > 5) gesture.moved = true;
+    if (gesture.moved) {
+      const k = pxToUnits() * (state.tilt ? 1.25 : 1);
+      vb.x -= (e.clientX - gesture.lx) * k; vb.y -= (e.clientY - gesture.ly) * k;
+      gesture.lx = e.clientX; gesture.ly = e.clientY;
+      svg.classList.add("panning"); setViewBox();
+    }
+  }
+});
+
+function endPointer(e) {
+  pointers.delete(e.pointerId);
+  if (!gesture) return;
+  if (gesture.kind === "pan" && !gesture.moved && gesture.table != null) onTableActivate(gesture.table);
+  if (gesture.kind === "pan" && !gesture.moved && gesture.table == null && state.mode !== "edit" && !state.assignRec && window.innerWidth < 1024) { panel.dataset.open = "false"; renderPanel(); }
+  if (gesture.kind === "move" && gesture.moved) renderMap();
+  svg.classList.remove("panning");
+  gesture = pointers.size ? gesture : null;
+  if (gesture?.kind === "pinch" && pointers.size < 2) gesture = null;
+}
+svg.addEventListener("pointerup", endPointer);
+svg.addEventListener("pointercancel", endPointer);
+svg.addEventListener("pointerleave", hideTooltip);
+svg.addEventListener("wheel", (e) => { e.preventDefault(); const p = svgPoint(e); zoomBy(Math.exp(e.deltaY * 0.0016), p.x, p.y, false); }, { passive: false });
+
+svg.addEventListener("keydown", (e) => {
+  const g = e.target.closest?.(".tbl");
+  if (g && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); onTableActivate(+g.dataset.table); }
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { if (state.assignRec) { state.assignRec = null; renderPanel(); renderBanner(); applyTableStates(); } }
+  if (state.mode === "edit" && state.editSel != null && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(e.key) && !/INPUT|SELECT/.test(document.activeElement.tagName)) {
+    e.preventDefault();
+    const item = typeof state.editSel === "number" ? tableById(state.editSel) : decor.find((x) => x.id === state.editSel);
+    const s = e.shiftKey ? 10 : 2.5;
+    if (e.key === "ArrowLeft") item.x -= s; if (e.key === "ArrowRight") item.x += s; if (e.key === "ArrowUp") item.y -= s; if (e.key === "ArrowDown") item.y += s;
+    renderMap();
+  }
+});
+
+function hoverTooltip(e) {
+  if (e.pointerType !== "mouse" || state.mode === "edit") return hideTooltip();
+  const g = e.target.closest?.(".tbl");
+  if (!g) return hideTooltip();
+  const t = tableById(+g.dataset.table), seated = seatedIn(t.id), u = used(t.id);
+  tooltip.hidden = false;
+  tooltip.innerHTML = `<div class="w-60 rounded-2xl bg-white/97 p-3 text-right shadow-2xl ring-1 ring-slate-200 backdrop-blur">
+      <div class="mb-1.5 flex items-center justify-between"><span class="font-display text-base font-bold text-slate-800">שולחן ${esc(t.name)}</span><span class="pill ${STATUS[status(t)].chip}">${u}/${t.cap}</span></div>
+      ${seated.length ? `<ul class="space-y-0.5">${seated.slice(0, 6).map((r) => `<li class="flex items-center gap-1.5 text-xs text-slate-600"><span class="h-2 w-2 shrink-0 rounded-full" style="background:${CAT[r.cat].color}"></span><span class="min-w-0 flex-1 truncate">${esc(r.name)}</span><span class="tabular-nums text-slate-400">${r.seats}</span></li>`).join("")}</ul>${seated.length > 6 ? `<p class="mt-1 text-[11px] text-slate-400">ועוד ${seated.length - 6} רשומות…</p>` : ""}` : `<p class="text-xs text-slate-500">עדיין ריק · לחצו כדי לשבץ</p>`}
+    </div>`;
+  const r = tooltip.firstElementChild.getBoundingClientRect();
+  tooltip.style.left = clamp(e.clientX - r.width / 2, 8, innerWidth - r.width - 8) + "px";
+  tooltip.style.top = (e.clientY - r.height - 18 < 8 ? e.clientY + 22 : e.clientY - r.height - 18) + "px";
+}
+function hideTooltip() { tooltip.hidden = true; }
+
+/* =====================================================================
+   Drag a record from the list onto a table (mouse + touch)
+   ===================================================================== */
+let dragRec = null, dragStart = null;
+const ghost = $("#ghost");
+document.addEventListener("pointerdown", (e) => {
+  const h = e.target.closest("[data-drag]");
+  if (!h || state.mode === "edit") return;
+  e.preventDefault();
+  dragStart = { id: +h.dataset.drag, x: e.clientX, y: e.clientY, pid: e.pointerId };
+});
+document.addEventListener("pointermove", (e) => {
+  if (!dragStart || e.pointerId !== dragStart.pid) return;
+  if (!dragRec && Math.hypot(e.clientX - dragStart.x, e.clientY - dragStart.y) < 6) return;
+  if (!dragRec) {
+    dragRec = records.find((r) => r.id === dragStart.id);
+    state.assignRec = null; renderBanner();
+    ghost.hidden = false;
+    ghost.className = "flex items-center gap-2 rounded-2xl border-2 border-gold-400 bg-white px-3 py-2 shadow-2xl";
+    ghost.innerHTML = `<span class="h-2.5 w-2.5 rounded-full" style="background:${CAT[dragRec.cat].color}"></span><span class="text-sm font-bold text-slate-800">${esc(dragRec.name)}</span><span class="pill bg-gold-100 text-gold-700">${seatsLabel(dragRec.seats)}</span>`;
+    if (window.innerWidth < 1024) { panel.dataset.open = "false"; renderPanel(); }
+  }
+  ghost.style.left = e.clientX + "px"; ghost.style.top = e.clientY + "px";
+  ghost.hidden = true;
+  const under = document.elementFromPoint(e.clientX, e.clientY);
+  ghost.hidden = false;
+  const g = under?.closest?.(".tbl");
+  const hover = g ? +g.dataset.table : null;
+  if (hover !== dragHover) { dragHover = hover; applyTableStates(); }
+  if (dragHover != null) {
+    const ok = fits(dragRec, tableById(dragHover));
+    ghost.classList.toggle("border-sage-500", ok); ghost.classList.toggle("border-rose-500", !ok); ghost.classList.toggle("border-gold-400", false);
+  } else { ghost.classList.remove("border-sage-500", "border-rose-500"); ghost.classList.add("border-gold-400"); }
+});
+document.addEventListener("pointerup", (e) => {
+  if (!dragStart || e.pointerId !== dragStart.pid) return;
+  if (dragRec && dragHover != null) {
+    const t = tableById(dragHover);
+    if (seat(dragRec, t)) { state.selected = t.id; }
+  }
+  dragRec = null; dragStart = null; dragHover = null; ghost.hidden = true;
+  renderAll();
+});
+
+/* =====================================================================
+   Search on the map
+   ===================================================================== */
+const searchInput = $("#mapSearch"), results = $("#searchResults");
+searchInput.addEventListener("input", () => {
+  const q = searchInput.value.trim();
+  searchMatches = new Set();
+  if (!q) { results.classList.add("hidden"); applyTableStates(); return; }
+  const tHits = tables.filter((t) => t.name === q || `שולחן ${t.name}` === q);
+  const rHits = records.filter((r) => r.name.includes(q)).slice(0, 8);
+  rHits.forEach((r) => r.table != null && searchMatches.add(r.table));
+  tHits.forEach((t) => searchMatches.add(t.id));
+  applyTableStates();
+  results.classList.remove("hidden");
+  results.innerHTML = (tHits.map((t) => `<button class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-right text-sm transition hover:bg-linen-100" data-goto="${t.id}">${icon("armchair")}<span class="flex-1 font-semibold">שולחן ${esc(t.name)}</span><span class="text-xs text-slate-400">${used(t.id)}/${t.cap}</span></button>`).join("") +
+    rHits.map((r) => `<button class="flex w-full items-center gap-2 rounded-xl px-2.5 py-2 text-right text-sm transition hover:bg-linen-100" ${r.table != null ? `data-goto="${r.table}"` : `data-pickrec="${r.id}"`}>
+      <span class="h-2.5 w-2.5 shrink-0 rounded-full" style="background:${CAT[r.cat].color}"></span><span class="min-w-0 flex-1 truncate">${esc(r.name)}</span>
+      ${r.table != null ? `<span class="pill bg-sage-100 text-sage-700">שולחן ${esc(tableById(r.table).name)}</span>` : `<span class="pill bg-amber-100 text-amber-700">לא שובצו</span>`}</button>`).join("")) ||
+    `<p class="px-3 py-3 text-sm text-slate-500">לא נמצאו תוצאות</p>`;
+});
+results.addEventListener("click", (e) => {
+  const go = e.target.closest("[data-goto]"), pr = e.target.closest("[data-pickrec]");
+  if (go) selectTable(+go.dataset.goto, { focus: true, openSheet: false });
+  if (pr) { state.assignRec = +pr.dataset.pickrec; renderPanel(); renderBanner(); applyTableStates(); }
+  results.classList.add("hidden");
+});
+document.addEventListener("click", (e) => { if (!e.target.closest("#searchResults") && e.target !== searchInput) results.classList.add("hidden"); });
+
+/* =====================================================================
+   Boot
+   ===================================================================== */
+svg.innerHTML = hallMarkup();
+vb = fitVB();
+setViewBox();
+if (innerWidth >= 1024) $("#guide").open = true;
+let lastW = innerWidth;
+addEventListener("resize", () => { if (Math.abs(innerWidth - lastW) > 40) { lastW = innerWidth; vb = fitVB(); setViewBox(); } });
+hydrateIcons();
+syncColorButtons();
+setView("map");
+renderAll();
+</script>
+</body>
+</html>

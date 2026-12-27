@@ -1,0 +1,13 @@
+{
+  "name": "hall-sketch-poc",
+  "private": true,
+  "type": "module",
+  "description": "Step 0 PoC: extract a wedding hall seating sketch into JSON with Gemini. Standalone — not part of the app build.",
+  "scripts": {
+    "models": "node poc.mjs --list-models",
+    "poc": "node poc.mjs"
+  },
+  "dependencies": {
+    "@google/genai": "^3.12.0"
+  }
+}

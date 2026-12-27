@@ -22,6 +22,7 @@
 const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
 const { downloadIplanRows, planAutoChanges } = require("./iplanServerSync.js");
+const { syncWeddingSeatingToIplan } = require("./iplanSeatingServerSync.js");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
@@ -1282,7 +1283,8 @@ async function commitIplanChanges(env, weddingId, cleanChanges, { source, byUid,
 }
 
 /*  Every 5 minutes the server downloads the iPlan export with the session the extension shared,
- *  stores it like an extension upload and applies the safe RSVP updates itself.  */
+ *  stores it like an extension upload, applies safe RSVP updates, and then pushes seating changes
+ *  serially (never concurrently on the same Rails session).  */
 exports.iplanServerSync = onSchedule(
   { region: REGION, schedule: "every 5 minutes", timeZone: "Asia/Jerusalem", timeoutSeconds: 300 },
   async () => {
@@ -1292,13 +1294,160 @@ exports.iplanServerSync = onSchedule(
       const weddingDoc = sessionDoc.ref.parent.parent;
       const env = weddingDoc.parent.parent.id;
       try {
-        await runIplanServerSync(env, weddingDoc.id, sessionDoc);
+        const rsvpStatus = await runIplanServerSync(env, weddingDoc.id, sessionDoc);
+        if (rsvpStatus?.ok) {
+          await runIplanSeatingServerSync(env, weddingDoc.id, { source: "schedule" });
+        }
       } catch (err) {
         console.error("iPlan server sync failed:", { env, weddingId: weddingDoc.id, code: err?.code, err });
       }
     }
   }
 );
+
+exports.triggerIplanSeatingSync = onCall({ region: REGION, timeoutSeconds: 300 }, async (request) => {
+  const uid = requireAuth(request);
+  const data = request.data || {};
+  const env = envOf(data);
+  const weddingId = String(data.weddingId || "").trim();
+  if (!weddingId) throw new HttpsError("invalid-argument", "חסר מזהה חתונה.");
+
+  await requireGuestEditor(env, weddingId, uid);
+
+  return runIplanSeatingServerSync(env, weddingId, {
+    source: String(data.source || "client").trim().slice(0, 32) || "client",
+  });
+});
+
+const SEATING_LOCK_TTL_MS = 240_000;
+
+async function acquireSeatingLock(wRef, runId, source) {
+  const lockRef = wRef.collection("iplan").doc("seatingLock");
+  const now = Date.now();
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(lockRef);
+    const expiresAt = snap.exists ? Number(snap.get("expiresAt") || 0) : 0;
+    if (snap.exists && expiresAt > now) {
+      return false;
+    }
+    tx.set(lockRef, {
+      runId,
+      source,
+      lockedAt: now,
+      expiresAt: now + SEATING_LOCK_TTL_MS,
+    });
+    return true;
+  });
+}
+
+async function releaseSeatingLock(wRef, runId) {
+  const lockRef = wRef.collection("iplan").doc("seatingLock");
+  await db.runTransaction(async (tx) => {
+    const snap = await tx.get(lockRef);
+    if (snap.exists && snap.get("runId") === runId) {
+      tx.delete(lockRef);
+    }
+  }).catch(() => {});
+}
+
+async function runIplanSeatingServerSync(
+  env,
+  weddingId,
+  { fetchImpl, sleepImpl, opDelayMs, source = "server" } = {}
+) {
+  const wRef = weddingRef(env, weddingId);
+  const runId = randomUUID();
+  const locked = await acquireSeatingLock(wRef, runId, source);
+  if (!locked) {
+    return { ok: true, skippedBusy: true };
+  }
+
+  const snapshotRef = wRef.collection("iplan").doc("snapshot");
+  const sessionRef = wRef.collection("iplan").doc("serverSession");
+  const status = {
+    lastRunAt: FieldValue.serverTimestamp(),
+    source,
+  };
+
+  try {
+    const sessionDoc = await sessionRef.get();
+    const cookie = sessionDoc.exists ? String(sessionDoc.get("cookie") || "").trim() : "";
+    if (!sessionDoc.exists || !cookie) {
+      Object.assign(status, { ok: false, error: "no_session", appliedCount: 0 });
+      await snapshotRef.set({ seatingSync: status }, { merge: true });
+      return { ok: false, error: "no_session", appliedCount: 0 };
+    }
+    if (sessionDoc.get("expired")) {
+      Object.assign(status, { ok: false, error: "session_expired", appliedCount: 0 });
+      await snapshotRef.set({ seatingSync: status }, { merge: true });
+      return { ok: false, error: "session_expired", appliedCount: 0 };
+    }
+
+    const res = await syncWeddingSeatingToIplan({
+      weddingDocRef: wRef,
+      cookie,
+      eventId: sessionDoc.get("eventId") || "284821",
+      fetchImpl,
+      sleepImpl,
+      ...(opDelayMs !== undefined ? { opDelayMs } : {}),
+    });
+
+    if (res.refreshedCookie && res.refreshedCookie !== cookie) {
+      await sessionRef.update({
+        cookie: res.refreshedCookie,
+        refreshedAt: FieldValue.serverTimestamp(),
+      });
+    }
+
+    Object.assign(status, {
+      ok: res.ok === true,
+      error: res.error || null,
+      appliedCount: Number(res.appliedCount) || 0,
+      assignCount: Number(res.assignCount) || 0,
+      moveCount: Number(res.moveCount) || 0,
+      removeCount: Number(res.removeCount) || 0,
+      unchangedCount: Number(res.unchangedCount) || 0,
+      skippedCount: Number(res.skippedCount) || 0,
+      remainingCount: Number(res.remainingCount) || 0,
+      ...(res.ok === true ? { lastSyncedAt: FieldValue.serverTimestamp() } : {}),
+    });
+
+    await snapshotRef.set({ seatingSync: status }, { merge: true });
+    return {
+      ok: status.ok,
+      error: status.error,
+      appliedCount: status.appliedCount,
+      assignCount: status.assignCount,
+      moveCount: status.moveCount,
+      removeCount: status.removeCount,
+      unchangedCount: status.unchangedCount,
+      skippedCount: status.skippedCount,
+      remainingCount: status.remainingCount,
+    };
+  } catch (err) {
+    if (err?.refreshedCookie) {
+      await sessionRef.update({
+        cookie: err.refreshedCookie,
+        refreshedAt: FieldValue.serverTimestamp(),
+      }).catch(() => {});
+    }
+    const code = err?.code;
+    if (code === "session_expired") {
+      await sessionRef.update({ expired: true, expiredAt: FieldValue.serverTimestamp() }).catch(() => {});
+      Object.assign(status, { ok: false, error: "session_expired", appliedCount: 0 });
+    } else if (code === "cloudflare_blocked") {
+      // Do NOT mark serverSession expired on Cloudflare challenge so RSVP sync keeps running.
+      Object.assign(status, { ok: false, error: "cloudflare_blocked", appliedCount: 0 });
+    } else {
+      console.error("iPlan seating server sync failed:", err);
+      Object.assign(status, { ok: false, error: "sync_failed", appliedCount: 0 });
+    }
+    await snapshotRef.set({ seatingSync: status }, { merge: true });
+    return { ok: false, error: status.error, appliedCount: 0 };
+  } finally {
+    await releaseSeatingLock(wRef, runId);
+  }
+}
 
 async function runIplanServerSync(env, weddingId, sessionDoc, { fetchImpl } = {}) {
   const wRef = weddingRef(env, weddingId);
@@ -1380,5 +1529,7 @@ async function storeIplanSnapshot(env, weddingId, { rows, eventId, capturedAt, d
 }
 
 //  Exposed only to the emulator test, never in a deployment.
-if (process.env.IPLAN_SERVER_SYNC_TEST === "1") module.exports.__test = { runIplanServerSync };
+if (process.env.IPLAN_SERVER_SYNC_TEST === "1") {
+  module.exports.__test = { runIplanServerSync, runIplanSeatingServerSync };
+}
 

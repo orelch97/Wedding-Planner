@@ -6,7 +6,7 @@ if (!process.env.FIRESTORE_EMULATOR_HOST) throw new Error("Run inside firebase e
 process.env.IPLAN_SERVER_SYNC_TEST = "1";
 const require = createRequire(path.resolve("functions/index.js"));
 const functions = require("./index.js");
-const { runIplanServerSync } = functions.__test;
+const { runIplanServerSync, runIplanSeatingServerSync } = functions.__test;
 const { getFirestore } = require("firebase-admin/firestore");
 const XLSX = await import(path.resolve("functions/vendor/xlsx.mjs").replace(/^/, "file:///").replace(/\\/g, "/"));
 const db = getFirestore();
@@ -89,5 +89,217 @@ check("redirect from the invitations page counts as expired", status.error === "
 await sessionRef.update({ expired: false });
 status = await runIplanServerSync(env, weddingId, await sessionRef.get(), { fetchImpl: fakeFetch(bytes, { page: "<html>sign in</html>" }) });
 check("invitations page without export form counts as expired", status.error === "session_expired");
+
+/* --------------------------------------------------------------------------
+ *  Server-side iPlan Seating Push Tests (assign, move, remove, whole-table delete, Cloudflare, lock)
+ * ----------------------------------------------------------------------- */
+const seatWeddingId = `seating-sync-${Date.now()}`;
+const seatWedding = db.collection("envs").doc(env).collection("weddings").doc(seatWeddingId);
+await seatWedding.set({ id: seatWeddingId, ownerId: "owner" });
+await seatWedding.collection("guests").doc("1").set(guest(1, "רשומה א", "050-1000001", "confirmed"));
+await seatWedding.collection("guests").doc("2").set(guest(2, "רשומה ב", "050-1000002", "confirmed"));
+await seatWedding.collection("guests").doc("3").set(guest(3, "רשומה ג", "050-1000003", "confirmed"));
+await seatWedding.collection("tables").doc("10").set({
+  id: 10,
+  name: "שולחן 5",
+  subtitle: "חברים מהצבא 2",
+  type: "standard",
+  guestIds: [1, 2],
+  revision: 1,
+  deletedAt: null,
+});
+await seatWedding.collection("tables").doc("11").set({
+  id: 11,
+  name: "שולחן 6",
+  subtitle: "משפחה",
+  type: "standard",
+  guestIds: [],
+  revision: 1,
+  deletedAt: null,
+});
+const seatSessionRef = seatWedding.collection("iplan").doc("serverSession");
+await seatSessionRef.set({ cookie: "seat_cookie_1", eventId: "284821", expired: false });
+
+// Mock iPlan server state: inv1 unseated, inv2 at table 6, inv3 at table 6.
+const mockIplanSeating = { inv1: null, inv2: 6, inv3: 6 };
+const seatingWrites = [];
+
+function buildMockSeatingFetch({ cfBlock = false, rotateCookie = false, rejectPlainSeat = false } = {}) {
+  return async (url, init = {}) => {
+    const u = String(url);
+    if (cfBlock) {
+      return {
+        status: 403,
+        ok: false,
+        headers: {
+          get: (k) => (k.toLowerCase() === "cf-mitigated" ? "challenge" : null),
+          getSetCookie: () => [],
+        },
+        text: async () => "<html>Just a moment...</html>",
+      };
+    }
+
+    const setCookie = rotateCookie ? ["_production_iplan_app_session=seat_cookie_2; path=/; HttpOnly"] : [];
+
+    if (u.endsWith("/sketch")) {
+      const countAt = (n) => Object.values(mockIplanSeating).filter((v) => v === n).length * 2;
+      const html = `
+        <html><head><meta name="csrf-token" content="seat_csrf_1" /></head><body>
+        <g class="sketch_shape" data-init_model="{&quot;id&quot;:&quot;s5&quot;,&quot;table_id&quot;:905,&quot;table&quot;:{&quot;id&quot;:905,&quot;num&quot;:5,&quot;seats_count&quot;:12,&quot;seated_total_guests_count&quot;:${countAt(5)}}}"></g>
+        <g class="sketch_shape" data-init_model="{&quot;id&quot;:&quot;s6&quot;,&quot;table_id&quot;:906,&quot;table&quot;:{&quot;id&quot;:906,&quot;num&quot;:6,&quot;seats_count&quot;:12,&quot;seated_total_guests_count&quot;:${countAt(6)}}}"></g>
+        </body></html>`;
+      return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => setCookie }, text: async () => html };
+    }
+
+    if (u.endsWith("/invitations")) {
+      return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => invitationsPage };
+    }
+
+    if (u.includes("/invitations/grid_api")) {
+      const js = `$('tbody').html("<tr class=\\"grid_row\\" data-id=\\"inv_1\\" data-row_title=\\"רשומה א\\"><td></td><td>רשומה א</td><td data-invited_guests_count=\\"2\\">2</td><td></td><td></td><td>050-1000001</td></tr><tr class=\\"grid_row\\" data-id=\\"inv_2\\" data-row_title=\\"רשומה ב\\"><td></td><td>רשומה ב</td><td data-invited_guests_count=\\"2\\">2</td><td></td><td></td><td>050-1000002</td></tr><tr class=\\"grid_row\\" data-id=\\"inv_3\\" data-row_title=\\"רשומה ג\\"><td></td><td>רשומה ג</td><td data-invited_guests_count=\\"2\\">2</td><td></td><td></td><td>050-1000003</td></tr>");`;
+      // Use numeric invitation IDs matching seating-parsers regex (\d+)
+      const numericJs = js.replace(/inv_(\d)/g, "700$1");
+      return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => numericJs };
+    }
+
+    if (u.includes("/sketch/filter_invitations")) {
+      const mapKey = { 7001: "inv1", 7002: "inv2", 7003: "inv3" };
+      const blocks = Object.entries(mapKey)
+        .map(([numId, key], idx) => {
+          const tbl = mockIplanSeating[key];
+          const seatedCls = tbl != null ? "seated" : "not_seated";
+          const tblText = tbl != null ? String(tbl) : "?";
+          return `<div class=\\'invitation ${seatedCls} unsplitted\\' data-id=\\'${numId}\\' data-needed_seats=\\'2\\'><table><tr><td class=\\'title\\'>${key}</td></tr></table><table class=\\'seatings\\'><tr class=\\'table_seating ${seatedCls}\\' data-id=\\'800${idx + 1}\\' data-needed_seats=\\'2\\'><td class=\\'at_table\\'><span class=\\'table\\'><span class=\\'count\\'>${tblText}</span></span></td></tr></table></div>`;
+        })
+        .join("");
+      const js = `controller.onAjaxSearchResultsProgress('${blocks}');\ncontroller.onAjaxSearchResults();`;
+      return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => js };
+    }
+
+    const seatMatch = u.match(/\/invitations\/(\d+)\/table_seatings\/seat_on_table/);
+    if (seatMatch && init.method === "POST") {
+      const numId = seatMatch[1];
+      const params = new URLSearchParams(String(init.body || ""));
+      if (rejectPlainSeat && !params.get("table_seating_id") && !params.get("id")) {
+        seatingWrites.push(`seat-422-plain:${numId}`);
+        return { status: 422, ok: false, headers: { get: () => null, getSetCookie: () => [] }, text: async () => "Unprocessable Entity" };
+      }
+      const targetTbl = params.get("table_id") === "905" ? 5 : 6;
+      const key = numId === "7001" ? "inv1" : numId === "7002" ? "inv2" : "inv3";
+      mockIplanSeating[key] = targetTbl;
+      seatingWrites.push(`seat:${numId}->${targetTbl}`);
+      const js = `controller.onAjaxInvitationUpdate('${numId}', '<div class=\\'invitation seated unsplitted\\' data-id=\\'${numId}\\' data-needed_seats=\\'2\\'><tr class=\\'table_seating seated\\' data-id=\\'999\\' data-needed_seats=\\'2\\'><td class=\\'at_table\\'><span class=\\'table\\'><span class=\\'count\\'>${targetTbl}</span></span></td></tr></div>');`;
+      return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => js };
+    }
+
+    const remMatch = u.match(/\/invitations\/(\d+)\/table_seatings\/(\d+)\/remove_from_table/);
+    if (remMatch && init.method === "POST") {
+      const numId = remMatch[1];
+      const key = numId === "7001" ? "inv1" : numId === "7002" ? "inv2" : "inv3";
+      mockIplanSeating[key] = null;
+      seatingWrites.push(`remove:${numId}`);
+      const js = `controller.onAjaxInvitationUpdate('${numId}', '<div class=\\'invitation not_seated unsplitted\\' data-id=\\'${numId}\\' data-needed_seats=\\'2\\'><tr class=\\'table_seating not_seated\\' data-id=\\'${remMatch[2]}\\' data-needed_seats=\\'2\\'><td class=\\'at_table\\'><span class=\\'table\\'><span class=\\'count\\'>?</span></span></td></tr></div>');`;
+      return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => js };
+    }
+
+    if (u.includes("/sketch/refresh_stats")) {
+      return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => "" };
+    }
+
+    throw new Error(`Unexpected URL in mock seating fetch: ${u}`);
+  };
+}
+
+const fastOpts = { sleepImpl: async () => {}, opDelayMs: 0 };
+
+// 1. Assign + Move + Remove + Subtitle with digit ("חברים מהצבא 2") + Cookie rotation
+let seatRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch({ rotateCookie: true }),
+  source: "test",
+});
+check(
+  "seating server sync applies remove, move, and assign serially",
+  seatRes.ok === true && seatRes.assignCount === 1 && seatRes.moveCount === 1 && seatRes.removeCount === 1
+);
+check(
+  "seating writes ordered remove -> move(remove+seat) -> assign",
+  JSON.stringify(seatingWrites) === JSON.stringify(["remove:7003", "remove:7002", "seat:7002->5", "seat:7001->5"])
+);
+check(
+  "rotated session cookie saved during seating sync",
+  (await seatSessionRef.get()).get("cookie") === "seat_cookie_2"
+);
+const seatSnap = await seatWedding.collection("iplan").doc("snapshot").get();
+check(
+  "seatingSync status written to iplan/snapshot",
+  seatSnap.get("seatingSync")?.ok === true && seatSnap.get("seatingSync")?.appliedCount === 3
+);
+
+// 2. Idempotency: second run does 0 writes
+seatingWrites.length = 0;
+seatRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch(),
+});
+check("second seating sync run is a clean no-op", seatRes.ok === true && seatRes.appliedCount === 0 && seatingWrites.length === 0);
+
+// 3. Whole-table soft-delete (`deletedAt`) in Firestore removes ALL seated guests from Table 5 in iPlan!
+await seatWedding.collection("tables").doc("10").update({ deletedAt: new Date() });
+seatRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch(),
+});
+check(
+  "soft-deleting entire Table 5 in Firestore removes all its seated guests in iPlan",
+  seatRes.ok === true &&
+    seatRes.removeCount === 2 &&
+    mockIplanSeating.inv1 === null &&
+    mockIplanSeating.inv2 === null
+);
+
+// 3b. Move fallback: if iPlan rejects plain seat_on_table with HTTP 422, server falls back to table_seating_id
+await seatWedding.collection("tables").doc("10").update({ deletedAt: null, guestIds: [2] });
+await seatWedding.collection("tables").doc("11").update({ guestIds: [] });
+mockIplanSeating.inv1 = null;
+mockIplanSeating.inv2 = 6;
+mockIplanSeating.inv3 = null;
+seatingWrites.length = 0;
+seatRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch({ rejectPlainSeat: true }),
+});
+check(
+  "move succeeds via table_seating_id fallback when plain seat_on_table returns 422",
+  seatRes.ok === true &&
+    seatRes.moveCount === 1 &&
+    mockIplanSeating.inv2 === 5 &&
+    JSON.stringify(seatingWrites) === JSON.stringify(["remove:7002", "seat-422-plain:7002", "seat:7002->5"])
+);
+
+// 4. Cloudflare 403 challenge reports cloudflare_blocked WITHOUT expiring serverSession
+seatRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch({ cfBlock: true }),
+});
+check(
+  "Cloudflare 403 preserves serverSession.expired === false",
+  seatRes.ok === false &&
+    seatRes.error === "cloudflare_blocked" &&
+    (await seatSessionRef.get()).get("expired") === false
+);
+
+// 5. Active seatingLock skips concurrent run cleanly
+await seatWedding.collection("iplan").doc("seatingLock").set({
+  runId: "other-worker",
+  lockedAt: Date.now(),
+  expiresAt: Date.now() + 60_000,
+});
+seatingWrites.length = 0;
+seatRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch(),
+});
+check("concurrent run skipped when seatingLock is active", seatRes.ok === true && seatRes.skippedBusy === true);
 
 process.exit(failed ? 1 : 0);

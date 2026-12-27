@@ -565,64 +565,97 @@
     return activeReadPromise;
   }
 
-  async function doSeatOnTable({ base, eventId, invitationId, tableId, shapeId, existingTableSeatingId, retriedCsrf = false }) {
+  async function doSeatOnTable({
+    base,
+    eventId,
+    invitationId,
+    tableId,
+    shapeId,
+    existingTableSeatingId,
+    expectedTableNum = null,
+  }) {
     const parsers = getSeatingParsers();
-    const csrfToken = await ensureCsrfToken(eventId, retriedCsrf);
-    const body = new URLSearchParams({
-      invitation_id: String(invitationId),
-      table_id: String(tableId),
-      shape_id: String(shapeId),
-    });
-    const res = await fetchWithRetry(`${base}/invitations/${invitationId}/table_seatings/seat_on_table`, {
-      method: "POST",
-      headers: {
-        Accept: "*/*;q=0.5, text/javascript, application/javascript",
-        "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-        "X-Requested-With": "XMLHttpRequest",
-        "X-CSRF-Token": csrfToken,
-      },
-      body: body.toString(),
-    });
-    if ((res.status === 403 || res.status === 422) && !retriedCsrf) {
-      return doSeatOnTable({ base, eventId, invitationId, tableId, shapeId, existingTableSeatingId, retriedCsrf: true });
-    }
-    if (!res.ok) throw new Error(`שיבוץ לשולחן נכשל (${res.status}).`);
-    const text = await res.text();
-    let parsed = parsers.parseSeatOnTableResponse(text);
-    let usedSeatingIdFallback = false;
-
-    if (!parsed.seated && existingTableSeatingId) {
-      usedSeatingIdFallback = true;
-      const fallbackBody = new URLSearchParams({
-        invitation_id: String(invitationId),
-        table_id: String(tableId),
-        shape_id: String(shapeId),
-        table_seating_id: String(existingTableSeatingId),
-      });
-      const res2 = await fetchWithRetry(`${base}/invitations/${invitationId}/table_seatings/seat_on_table`, {
-        method: "POST",
-        headers: {
-          Accept: "*/*;q=0.5, text/javascript, application/javascript",
-          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
-          "X-Requested-With": "XMLHttpRequest",
-          "X-CSRF-Token": csrfToken,
+    let csrfToken = await ensureCsrfToken(eventId, false);
+    const variants = [
+      {
+        label: "plain",
+        params: {
+          invitation_id: String(invitationId),
+          table_id: String(tableId),
+          shape_id: String(shapeId),
         },
-        body: fallbackBody.toString(),
+      },
+    ];
+    if (existingTableSeatingId) {
+      variants.push({
+        label: "table_seating_id",
+        params: {
+          invitation_id: String(invitationId),
+          table_id: String(tableId),
+          shape_id: String(shapeId),
+          table_seating_id: String(existingTableSeatingId),
+        },
       });
-      if (!res2.ok) throw new Error(`שיבוץ חוזר לשולחן נכשל (${res2.status}).`);
-      parsed = parsers.parseSeatOnTableResponse(await res2.text());
+      variants.push({
+        label: "id",
+        params: {
+          invitation_id: String(invitationId),
+          table_id: String(tableId),
+          shape_id: String(shapeId),
+          id: String(existingTableSeatingId),
+        },
+      });
     }
 
-    if (!parsed.seated) {
-      throw new Error("שרת iPlan לא אישר את השיבוץ בתגובה.");
+    let lastError = "שרת iPlan לא אישר את השיבוץ בתגובה.";
+    for (const variant of variants) {
+      let csrfRefreshed = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const body = new URLSearchParams(variant.params);
+        const res = await fetchWithRetry(
+          `${base}/invitations/${invitationId}/table_seatings/seat_on_table`,
+          {
+            method: "POST",
+            headers: {
+              Accept: "*/*;q=0.5, text/javascript, application/javascript",
+              "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+              "X-Requested-With": "XMLHttpRequest",
+              "X-CSRF-Token": csrfToken,
+            },
+            body: body.toString(),
+          }
+        );
+        if ((res.status === 403 || res.status === 422) && !csrfRefreshed) {
+          csrfRefreshed = true;
+          csrfToken = await ensureCsrfToken(eventId, true);
+          continue;
+        }
+        if (!res.ok) {
+          lastError = `שיבוץ לשולחן נכשל (${res.status}, ${variant.label}).`;
+          break;
+        }
+        const text = await res.text();
+        const parsed = parsers.parseSeatOnTableResponse(text);
+        const tableOk =
+          expectedTableNum == null ||
+          parsed.tableNum == null ||
+          Number(parsed.tableNum) === Number(expectedTableNum);
+        if (parsed.seated && tableOk) {
+          return {
+            ok: true,
+            tableSeatingId: parsed.tableSeatingId,
+            tableNum: parsed.tableNum,
+            seatedCount: parsed.seatedCount,
+            usedVariant: variant.label,
+            usedSeatingIdFallback: variant.label !== "plain",
+          };
+        }
+        lastError = `שרת iPlan לא אישר שיבוץ (${variant.label}, table=${parsed.tableNum ?? "?"}, expected=${expectedTableNum ?? "?"}).`;
+        break;
+      }
     }
-    return {
-      ok: true,
-      tableSeatingId: parsed.tableSeatingId,
-      tableNum: parsed.tableNum,
-      seatedCount: parsed.seatedCount,
-      usedSeatingIdFallback,
-    };
+
+    throw new Error(lastError);
   }
 
   async function doRemoveFromTable({ base, eventId, invitationId, tableSeatingId, tableId, retriedCsrf = false }) {
@@ -671,6 +704,7 @@
           tableId: op.toTableId,
           shapeId: op.toShapeId,
           existingTableSeatingId: op.existingTableSeatingId || null,
+          expectedTableNum: op.toTableNum ?? null,
         });
         return { ok: true, kind: "assign", ...res };
       }
@@ -696,7 +730,7 @@
           tableSeatingId: op.fromTableSeatingId,
           tableId: op.fromTableId,
         });
-        await delay(600);
+        await delay(800);
         const seat = await doSeatOnTable({
           base,
           eventId,
@@ -704,6 +738,7 @@
           tableId: op.toTableId,
           shapeId: op.toShapeId,
           existingTableSeatingId: rem.tableSeatingId || op.fromTableSeatingId || null,
+          expectedTableNum: op.toTableNum ?? null,
         });
         return { ok: true, kind: "move", ...seat };
       }

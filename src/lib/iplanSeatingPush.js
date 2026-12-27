@@ -273,7 +273,7 @@ export function reconcileSeatingPush({
     const gid = gIds[0];
     const { guest, ourTable } = guestMatchInfo.get(gid);
     const seatedEntries = inv.entries.filter((e) => e.seated && e.tableNum != null);
-    const isSplitted = inv.splitted || inv.entries.length > 1 || seatedEntries.length > 1;
+    const isSplitted = inv.splitted || seatedEntries.length > 1;
     const currentEntry = seatedEntries[0] || null;
     const currentTableNum = currentEntry ? Number(currentEntry.tableNum) : null;
     const currentTable = currentTableNum != null ? iplanTableByNum.get(currentTableNum) : null;
@@ -318,7 +318,7 @@ export function reconcileSeatingPush({
           seats: guestSeats,
         });
       } else if (currentTableNum == null) {
-        const reusableSeatingId = inv.entries[0]?.tableSeatingId || null;
+        const reusableSeatingId = inv.entries.find((e) => e.tableSeatingId)?.tableSeatingId || null;
         assigns.push({
           kind: "assign",
           guestId: guest.id,
@@ -402,7 +402,7 @@ export function reconcileSeatingPush({
     if (handledInvIds.has(inv.invitationId) || !inv.seated) continue;
     const seatedEntries = inv.entries.filter((e) => e.seated && e.tableNum != null);
     if (seatedEntries.length === 0) continue;
-    const isSplitted = inv.splitted || inv.entries.length > 1 || seatedEntries.length > 1;
+    const isSplitted = inv.splitted || seatedEntries.length > 1;
     if (isSplitted) continue;
     const currentEntry = seatedEntries[0];
     const currentTable = iplanTableByNum.get(Number(currentEntry.tableNum));

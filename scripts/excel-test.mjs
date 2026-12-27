@@ -45,9 +45,9 @@ const yesNo = (v) => (v ? "כן" : "לא");
 const seatedA = SEED_GUESTS.slice(0, 5).map((g) => g.id);
 const seatedB = SEED_GUESTS.slice(5, 9).map((g) => g.id);
 const tables = [
-  { ...SEED_TABLES[0], guestIds: seatedA },
+  { ...SEED_TABLES[0], subtitle: "משפחת חתן וכלה", guestIds: seatedA },
   { ...SEED_TABLES[1], guestIds: seatedB },
-  { id: 99, name: "שולחן ריק", type: "standard", guestIds: [] },
+  { id: 99, name: "שולחן ריק", subtitle: "חברים מהצבא", type: "standard", guestIds: [] },
 ];
 
 const data = {
@@ -242,10 +242,10 @@ check("אין עמודת קבצים מצורפים", !V.headers.some((h) => /ק�
 console.log("\n5. גיליון \u201eסדר הושבה\u201d");
 const S = readSheet("סדר הושבה");
 const seatingHeaders = [
-  "מס׳ שולחן", "שם השולחן", "סוג השולחן", "קיבולת", "מקומות בשימוש",
+  "מס׳ שולחן", "שם השולחן", "תת־תיאור", "סוג השולחן", "קיבולת", "מקומות בשימוש",
   "מקומות פנויים", "שם המוזמן", "נייד", "קטגוריה", "כיסאות", "אישור הגעה",
 ];
-check("כל 11 העמודות קיימות ובסדר הנכון", JSON.stringify(S.headers) === JSON.stringify(seatingHeaders), S.headers.join(" | "));
+check("כל 12 העמודות קיימות ובסדר הנכון", JSON.stringify(S.headers) === JSON.stringify(seatingHeaders), S.headers.join(" | "));
 
 const expectedSeatingRows =
   tables.reduce((s, t) => s + Math.max(1, t.guestIds.length), 0) +
@@ -255,6 +255,7 @@ check("מספר השורות מכסה שולחנות, משובצים ולא-מש
 const knightRows = S.rows.filter((r) => str(r["שם השולחן"]) === tables[0].name);
 check("שולחן האבירים מופיע עם שורה לכל מוזמן", knightRows.length === seatedA.length);
 check("סוג השולחן מתורגם לעברית", knightRows.every((r) => str(r["סוג השולחן"]) === "שולחן אבירים"));
+check("תת־תיאור השולחן מיוצא בעמודה ייעודית", knightRows.every((r) => str(r["תת־תיאור"]) === "משפחת חתן וכלה"));
 check("קיבולת שולחן אבירים היא 24", knightRows.every((r) => Number(cell(r["קיבולת"])) === capacityOf(tables[0])));
 
 const usedA = seatedA.reduce((s, id) => s + seatsOf(SEED_GUESTS.find((g) => g.id === id)), 0);

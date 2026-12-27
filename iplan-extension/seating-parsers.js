@@ -208,7 +208,11 @@
       const trBody = trMatch[2] || "";
       const trClasses = (trAttrs.match(/class=["']([^"']*)["']/i)?.[1] || "").split(/\s+/);
       const entrySeated = !trClasses.includes("not_seated") && trClasses.includes("seated");
-      const tableSeatingId = trAttrs.match(/data-id=["'](\d+)["']/i)?.[1] || null;
+      const tableSeatingId =
+        trAttrs.match(/data-id=["'](\d+)["']/i)?.[1] ||
+        trBody.match(/table_seating_drag_contents[^>]*data-id=["'](\d+)["']/i)?.[1] ||
+        trBody.match(/data-id=["'](\d+)["'][^>]*table_seating_drag_contents/i)?.[1] ||
+        null;
       const entrySeats = Number(trAttrs.match(/data-needed_seats=["'](\d+)["']/i)?.[1] || 0) || neededSeats;
 
       const atTableMatch = trBody.match(/<td[^>]*class=["'][^"']*\bat_table\b[^"']*["'][^>]*>([\s\S]*?)<\/td>/i);
@@ -349,7 +353,7 @@
     return { tableNum, seatedGuests };
   }
 
-  root.__wpIplanSeatingParsers = {
+  const api = {
     decodeHtmlEntities,
     unescapeRailsJs,
     extractCsrfToken,
@@ -361,4 +365,8 @@
     parseRemoveFromTableResponse,
     parseTablePopupResponse,
   };
+  root.__wpIplanSeatingParsers = api;
+  if (typeof module !== "undefined" && module.exports) {
+    module.exports = api;
+  }
 })(globalThis);

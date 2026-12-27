@@ -496,9 +496,8 @@ test("seating summary counts seats and a guest moves between tables in one step"
   await expect(summary).toContainText("21מקומות פנויים בשולחנות");
   await expect(page.locator('[data-tour="seating-unassigned"]')).toContainText("רשומה אחת שאישרה הגעה ממתינה לשיבוץ (2 מקומות)");
 
-  const move = page.getByRole("combobox", { name: "העברת רות לשולחן אחר" });
-  await move.focus();
-  await move.selectOption({ label: "שולחן ב · 12 פנויים" });
+  await page.getByRole("button", { name: "העברת רות לשולחן אחר" }).click();
+  await page.getByRole("menuitem", { name: /שולחן ב/ }).click();
   const cardOf = (name) => page.locator('[data-tour="seating-table-cards"] > div').filter({ has: page.getByText(name, { exact: true }) });
   await expect(cardOf("שולחן ב")).toContainText("רות");
   await expect(cardOf("שולחן א")).not.toContainText("רות");

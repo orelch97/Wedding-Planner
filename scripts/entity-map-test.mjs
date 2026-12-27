@@ -67,6 +67,7 @@ const LEGACY = {
   tables: (r) => ({
     id: Number(r.id),
     name: r.name,
+    subtitle: "",
     type: r.type ?? "standard",
     guestIds: Array.isArray(r.guest_ids) ? r.guest_ids : [],
   }),
@@ -135,6 +136,16 @@ if (oldBudget.paymentMethod === "" && oldBudget.notes === "") passed++;
 else {
   failed++;
   samples.push("legacy budget metadata defaults are incorrect");
+}
+
+const subtitledTable = FS_ENTITIES.tables.fromDoc(
+  FS_ENTITIES.tables.toDoc({ id: 5, name: "שולחן 5", subtitle: "חברים מהצבא", type: "standard", guestIds: [1, 2] })
+);
+const legacyTable = FS_ENTITIES.tables.fromDoc({ id: 6, name: "שולחן 6", type: "standard", guestIds: [] });
+if (subtitledTable.subtitle === "חברים מהצבא" && legacyTable.subtitle === "") passed++;
+else {
+  failed++;
+  samples.push("tables · subtitle did not survive roundtrip or legacy default");
 }
 
 const partialAttendance = FS_ENTITIES.guests.fromDoc(

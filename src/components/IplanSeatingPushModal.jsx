@@ -24,97 +24,14 @@ import {
   formatSeatingOpLabel,
   reconcileSeatingPush,
 } from "../lib/iplanSeatingPush.js";
+import {
+  SERIAL_DELAY_MS,
+  requestIplanSeatingState,
+  sendSeatingRequest,
+  sleep,
+} from "../lib/iplanSeatingBridge.js";
 
-const SERIAL_DELAY_MS = 1400;
 const IPLAN_SKETCH_URL = "https://app.iplan.co.il/he-IL/client/events/284821/sketch";
-
-function sleep(ms, cancelRef) {
-  return new Promise((resolve) => {
-    const start = Date.now();
-    const tick = () => {
-      if (cancelRef?.current || Date.now() - start >= ms) {
-        resolve();
-        return;
-      }
-      setTimeout(tick, Math.min(150, ms - (Date.now() - start)));
-    };
-    tick();
-  });
-}
-
-function sendSeatingRequest(action, payload = {}, timeoutMs = 45_000) {
-  return new Promise((resolve) => {
-    const targetOrigin = window.location.origin;
-    const requestId = `wp-seat-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    let settled = false;
-    let sawInvalidatedContext = false;
-
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      window.removeEventListener("message", onMessage);
-      resolve(
-        sawInvalidatedContext
-          ? {
-              ok: false,
-              code: "CONTEXT_INVALIDATED",
-              error: "התוסף רוענן ברקע — יש לרענן את העמוד (F5) ולנסות שוב.",
-            }
-          : {
-              ok: false,
-              code: "TIMEOUT",
-              error: "תם הזמן להמתנה לתשובה מהתוסף — ודאו שלשונית iPlan פתוחה ומחוברת.",
-            }
-      );
-    }, timeoutMs);
-
-    function onMessage(event) {
-      if (event.origin !== targetOrigin || event.source !== window) return;
-      const data = event.data;
-      if (
-        !data ||
-        data.type !== "WEDDING_PLANNER_IPLAN_SEATING_RESPONSE" ||
-        data.requestId !== requestId
-      ) {
-        return;
-      }
-      if (
-        !data.result?.ok &&
-        /Extension context invalidated/i.test(String(data.result?.error || ""))
-      ) {
-        // Ignore error from an orphaned extension content script after reload; wait for the fresh one.
-        sawInvalidatedContext = true;
-        return;
-      }
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      window.removeEventListener("message", onMessage);
-      resolve(data.result || { ok: false, error: "לא התקבלה תשובה מהתוסף." });
-    }
-
-    window.addEventListener("message", onMessage);
-    window.postMessage(
-      {
-        type: "WEDDING_PLANNER_IPLAN_SEATING_REQUEST",
-        requestId,
-        action,
-        payload,
-      },
-      targetOrigin
-    );
-  });
-}
-
-let inFlightReadPromise = null;
-
-function requestIplanSeatingState() {
-  if (inFlightReadPromise) return inFlightReadPromise;
-  inFlightReadPromise = sendSeatingRequest("READ_STATE", {}, 60_000).finally(() => {
-    inFlightReadPromise = null;
-  });
-  return inFlightReadPromise;
-}
 
 function opKey(op) {
   return `${op.kind}:${op.invitationId}:${op.fromTableNum ?? ""}:${op.toTableNum ?? ""}`;
@@ -155,6 +72,7 @@ function IplanSeatingPushModalInner({
   extensionAvailable = false,
   seatingPushCapable = false,
   onNotify = null,
+  onSyncSuccess = null,
 }) {
   const dialogRef = useRef(null);
   const closeBtnRef = useRef(null);
@@ -294,15 +212,17 @@ function IplanSeatingPushModalInner({
       if (fresh?.ok) {
         setIplanState(fresh);
         const afterPlan = reconcileSeatingPush({ guests, tables, iplanState: fresh, includeRemovals });
+        const allSynced = afterPlan.stats.totalOperations === 0;
         setFinalVerification({
-          ok: afterPlan.stats.totalOperations === 0,
+          ok: allSynced,
           remainingCount: afterPlan.stats.totalOperations,
         });
         setCompletedKeys(new Set());
+        if (allSynced) onSyncSuccess?.();
       }
       onNotify?.("בדיקת ה־Canary הושלמה ואומתה מול iPlan", { tone: verify.ok ? "success" : "info" });
     }
-  }, [remainingOps, running, verifySingleOp, guests, tables, includeRemovals, onNotify]);
+  }, [remainingOps, running, verifySingleOp, guests, tables, includeRemovals, onNotify, onSyncSuccess]);
 
   const runFullPush = useCallback(async () => {
     if (!remainingOps.length || running) return;
@@ -368,9 +288,10 @@ function IplanSeatingPushModalInner({
 
     setRunning(false);
     if (failed === 0 && !cancelRef.current) {
+      onSyncSuccess?.();
       onNotify?.(`דחיפת ההושבה ל־iPlan הושלמה (${succeeded} פעולות)`, { tone: "success" });
     }
-  }, [remainingOps, running, guests, tables, includeRemovals, onNotify]);
+  }, [remainingOps, running, guests, tables, includeRemovals, onNotify, onSyncSuccess]);
 
   const canPush = extensionAvailable && seatingPushCapable;
   const hasCapacityOverflow = Boolean(plan && plan.capacityWarnings.length > 0);

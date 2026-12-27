@@ -217,11 +217,12 @@ check("security: content-planner.js and manifest.json strictly restrict origins 
 check("concurrency: READ_STATE requests are deduplicated in both modal and content-iplan.js (StrictMode safe)", () => {
   const contentIplan = fs.readFileSync(new URL("../iplan-extension/content-iplan.js", import.meta.url), "utf8");
   const modalJsx = fs.readFileSync(new URL("../src/components/IplanSeatingPushModal.jsx", import.meta.url), "utf8");
+  const bridgeJs = fs.readFileSync(new URL("../src/lib/iplanSeatingBridge.js", import.meta.url), "utf8");
 
   assert.ok(contentIplan.includes("if (activeReadPromise) return activeReadPromise;"), "content-iplan.js must coalesce concurrent READ_STATE calls");
   assert.ok(contentIplan.includes('qp.set("authenticity_token", csrfToken);'), "grid_api must also send authenticity_token param");
   assert.ok(contentIplan.includes("if (activeReadPromise) {"), "executeSeatingOp must wait for an active read");
-  assert.ok(modalJsx.includes("let inFlightReadPromise = null;"), "modal must coalesce concurrent READ_STATE calls");
+  assert.ok(bridgeJs.includes("let inFlightReadPromise = null;"), "bridge must coalesce concurrent READ_STATE calls");
   assert.ok(modalJsx.includes("requestIplanSeatingState()"), "modal must route reads through requestIplanSeatingState");
   assert.ok(modalJsx.includes("cancelRef.current = false;"), "modal effect must reset cancelRef under StrictMode");
   assert.ok(modalJsx.includes("const [includeRemovals, setIncludeRemovals] = useState(true);"), "includeRemovals must default to true so removals push by default");
@@ -229,13 +230,13 @@ check("concurrency: READ_STATE requests are deduplicated in both modal and conte
 
 check("stability & mobile UI: orphaned extension errors handled silently and no overlapping negative margins on Seating buttons", () => {
   const plannerJs = fs.readFileSync(new URL("../iplan-extension/content-planner.js", import.meta.url), "utf8");
-  const modalJsx = fs.readFileSync(new URL("../src/components/IplanSeatingPushModal.jsx", import.meta.url), "utf8");
+  const bridgeJs = fs.readFileSync(new URL("../src/lib/iplanSeatingBridge.js", import.meta.url), "utf8");
   const appJsx = fs.readFileSync(new URL("../src/App.jsx", import.meta.url), "utf8");
 
   assert.ok(plannerJs.includes("function isContextValid()"), "content-planner.js must check isContextValid()");
   assert.ok(plannerJs.includes("Extension context invalidated"), "content-planner.js must silently detach on invalidated context");
-  assert.ok(modalJsx.includes("sawInvalidatedContext"), "modal must ignore orphaned invalidated context responses");
-  assert.ok(modalJsx.includes("התוסף רוענן ברקע"), "modal must show Hebrew message on context invalidation timeout");
+  assert.ok(bridgeJs.includes("sawInvalidatedContext"), "bridge must ignore orphaned invalidated context responses");
+  assert.ok(bridgeJs.includes("התוסף רוענן ברקע"), "bridge must show Hebrew message on context invalidation timeout");
   assert.ok(
     !appJsx.includes("aria-label={`עריכת שם השולחן ${t.name}`}\n                      title=\"עריכת שם שולחן\"\n                      className=\"btn-icon -m-1.5\""),
     "Seating edit button must not use -m-1.5"
@@ -286,6 +287,65 @@ check("whole-table deletion in Wedding Planner emits remove operations for all g
       ["remove", "inv103", 5, "ts103"],
     ]
   );
+});
+
+check("table subtitle containing digits never interferes with iPlan table number matching", () => {
+  const plan = reconcileSeatingPush({
+    guests: [{ id: 101, name: "משפחת א", phone: "050-9000001", seats: 2, rsvp: "confirmed", attendingCount: 2 }],
+    tables: [{ id: 1, name: "שולחן 5", subtitle: "חברים מהצבא 2", type: "standard", guestIds: [101] }],
+    iplanState: {
+      tables: [{ num: 5, tableId: "t5", shapeId: "s5", seatsCount: 12, seatedCount: 0, name: "שולחן 5" }],
+      gridInvitations: [{ invitationId: "inv101", name: "משפחת א", invited: 2, phones: ["050-9000001"] }],
+      seatings: [{ invitationId: "inv101", neededSeats: 2, seated: false, splitted: false, entries: [] }],
+    },
+    includeRemovals: true,
+  });
+  assert.equal(plan.stats.assignCount, 1);
+  assert.equal(plan.operations[0].toTableNum, 5);
+});
+
+check("parseFilterInvitationsPage extracts tableSeatingId from table_seating_drag_contents fallback", () => {
+  const js = `
+    controller.onAjaxSearchResultsProgress('<div class=\\'invitation seated unsplitted\\' data-id=\\'2001\\' data-needed_seats=\\'2\\'><table><tr><td class=\\'title\\'>אורח ד</td></tr></table><table class=\\'seatings\\'><tr class=\\'table_seating seated\\' data-needed_seats=\\'2\\'><td class=\\'at_table\\'><span class=\\'table\\'><span class=\\'count\\'>5</span></span></td><td><div class=\\'table_seating_drag_contents\\' data-id=\\'888\\'></div></td></tr></table></div>');
+    controller.onAjaxSearchResults();
+  `;
+  const res = parsers.parseFilterInvitationsPage(js);
+  assert.equal(res.items.length, 1);
+  assert.equal(res.items[0].entries[0].tableSeatingId, "888");
+  assert.equal(res.items[0].entries[0].tableNum, 5);
+});
+
+check("reconcileSeatingPush emits move for unsplitted invitation with leftover unseated entry", () => {
+  const plan = reconcileSeatingPush({
+    guests: [{ id: 101, name: "משפחת א", phone: "050-9000001", seats: 2, rsvp: "confirmed", attendingCount: 2 }],
+    tables: [{ id: 2, name: "שולחן 6", type: "standard", guestIds: [101] }],
+    iplanState: {
+      tables: [
+        { num: 5, tableId: "t5", shapeId: "s5", seatsCount: 12, seatedCount: 2, name: "שולחן 5" },
+        { num: 6, tableId: "t6", shapeId: "s6", seatsCount: 12, seatedCount: 0, name: "שולחן 6" },
+      ],
+      gridInvitations: [{ invitationId: "inv101", name: "משפחת א", invited: 2, phones: ["050-9000001"] }],
+      seatings: [
+        {
+          invitationId: "inv101",
+          neededSeats: 2,
+          seated: true,
+          splitted: false,
+          entries: [
+            { tableSeatingId: "ts_old", seated: false, neededSeats: 2, tableNum: null },
+            { tableSeatingId: "ts_cur", seated: true, neededSeats: 2, tableNum: 5 },
+          ],
+        },
+      ],
+    },
+    includeRemovals: true,
+  });
+  assert.equal(plan.stats.skippedCount, 0);
+  assert.equal(plan.stats.moveCount, 1);
+  assert.equal(plan.operations[0].kind, "move");
+  assert.equal(plan.operations[0].fromTableNum, 5);
+  assert.equal(plan.operations[0].fromTableSeatingId, "ts_cur");
+  assert.equal(plan.operations[0].toTableNum, 6);
 });
 
 console.log(`\niPlan seating push checks: ${passed} passed, ${failed} failed\n`);

@@ -1063,6 +1063,7 @@ export async function fetchIplanSnapshot(weddingId) {
     capturedAt: toIso(data.capturedAt) || toIso(data.syncedAt),
     deviceLabel: data.deviceLabel || "",
     serverSync: readServerSync(data.serverSync),
+    seatingSync: readSeatingSync(data.seatingSync),
   };
 }
 
@@ -1073,6 +1074,24 @@ function readServerSync(raw) {
     ok: raw.ok === true,
     error: raw.error || null,
     appliedCount: Number(raw.appliedCount) || 0,
+  };
+}
+
+function readSeatingSync(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  return {
+    lastRunAt: toIso(raw.lastRunAt),
+    lastSyncedAt: toIso(raw.lastSyncedAt),
+    ok: raw.ok === true,
+    error: raw.error || null,
+    source: raw.source || "",
+    appliedCount: Number(raw.appliedCount) || 0,
+    assignCount: Number(raw.assignCount) || 0,
+    moveCount: Number(raw.moveCount) || 0,
+    removeCount: Number(raw.removeCount) || 0,
+    unchangedCount: Number(raw.unchangedCount) || 0,
+    skippedCount: Number(raw.skippedCount) || 0,
+    remainingCount: Number(raw.remainingCount) || 0,
   };
 }
 
@@ -1096,6 +1115,7 @@ export function subscribeIplanSnapshot(weddingId, onChange, onError) {
         capturedAt: toIso(data.capturedAt) || toIso(data.syncedAt),
         deviceLabel: data.deviceLabel || "",
         serverSync: readServerSync(data.serverSync),
+        seatingSync: readSeatingSync(data.seatingSync),
       });
     },
     (err) => {
@@ -1159,6 +1179,14 @@ export async function commitIplanRsvpUpdates(
   };
   if (applyToGuests === false) payload.applyToGuests = false;
   const { data } = await call(payload);
+  return data;
+}
+
+export async function triggerIplanSeatingSync(weddingId, { source = "client" } = {}) {
+  requireWeddingId(weddingId);
+  requireAuth();
+  const call = httpsCallable(functions, "triggerIplanSeatingSync");
+  const { data } = await call({ env: FIREBASE_ENV, weddingId, source });
   return data;
 }
 

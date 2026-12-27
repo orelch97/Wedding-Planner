@@ -75,12 +75,14 @@ export const ENTITIES = {
     toDoc: (t) => ({
       id: Number(t.id),
       name: String(t.name ?? ""),
+      subtitle: String(t.subtitle ?? ""),
       type: t.type ?? "standard",
       guestIds: Array.isArray(t.guestIds) ? t.guestIds.map(Number) : [],
     }),
     fromDoc: (r) => ({
       id: Number(r.id),
       name: r.name ?? "",
+      subtitle: String(r.subtitle ?? ""),
       type: r.type ?? "standard",
       guestIds: Array.isArray(r.guestIds) ? r.guestIds.map(Number) : [],
     }),

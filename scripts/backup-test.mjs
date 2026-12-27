@@ -51,8 +51,8 @@ const guests = Array.from({ length: 400 }, (_, i) => ({
   mention: "שורה\nשנייה\tעם טאב",
 }));
 const tables = [
-  { id: 1, name: "שולחן ראשי", type: "knight", guestIds: [1, 2, 3] },
-  { id: 2, name: "שולחן 2", type: "standard", guestIds: [] },
+  { id: 1, name: "שולחן ראשי", subtitle: "משפחה קרובה", type: "knight", guestIds: [1, 2, 3] },
+  { id: 2, name: "שולחן 2", subtitle: "", type: "standard", guestIds: [] },
 ];
 const vendors = [
   {

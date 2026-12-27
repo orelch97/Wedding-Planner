@@ -187,6 +187,7 @@ export function buildSheets({
     const base = {
       tableId: num(t.id),
       tableName: text(t.name),
+      tableSubtitle: text(t.subtitle),
       tableType: TABLE_TYPE_LABELS[t.type] || TABLE_TYPE_LABELS.standard,
       capacity,
       used,
@@ -219,6 +220,7 @@ export function buildSheets({
     seatingRows.push({
       tableId: 0,
       tableName: UNASSIGNED,
+      tableSubtitle: "",
       tableType: "",
       capacity: 0,
       used: 0,
@@ -236,6 +238,7 @@ export function buildSheets({
     columns: [
       { header: "מס׳ שולחן", key: "tableId", width: 10 },
       { header: "שם השולחן", key: "tableName", width: 20 },
+      { header: "תת־תיאור", key: "tableSubtitle", width: 24 },
       { header: "סוג השולחן", key: "tableType", width: 16 },
       { header: "קיבולת", key: "capacity", width: 10 },
       { header: "מקומות בשימוש", key: "used", width: 14 },

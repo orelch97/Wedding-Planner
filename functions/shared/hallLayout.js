@@ -1,0 +1,312 @@
+// GENERATED from src/lib by scripts/sync-functions-shared.mjs — edit the source, not this copy.
+/* =========================================================================
+ *  hallLayout.js — Pure hall map model, geometry, normalization & iPlan
+ *  sketch seed planner. Zero DOM / Firebase dependencies so it is 100%
+ *  unit-testable in Node via:
+ *    npm run test:hall
+ * ====================================================================== */
+
+import { extractTableNumber } from "./iplanSeatingPush.js";
+
+export const HALL_WORLD = { width: 813, height: 768 };
+export const HALL_BOUNDS = { x: 100, y: 176, w: 666, h: 516 };
+
+export const TABLE_SHAPES = {
+  round: { label: "עגול", w: 36, h: 36 },
+  square: { label: "מרובע", w: 32, h: 32 },
+  rect: { label: "מלבני", w: 50, h: 22 },
+  knight: { label: "אבירים", w: 86, h: 20 },
+};
+
+export const TABLE_FINISHES = {
+  linen: "מפה לבנה",
+  wood: "עץ",
+};
+
+export const DECOR_KINDS = {
+  bar: { label: "בר", w: 88, h: 62 },
+  stage: { label: "במה", w: 120, h: 50 },
+  dance: { label: "רחבת ריקודים", w: 140, h: 110 },
+  dj: { label: "עמדת DJ", w: 64, h: 36 },
+  chuppah: { label: "חופה", w: 72, h: 72 },
+  stand: { label: "עמדה", w: 70, h: 44 },
+};
+
+export const GROUP_COLORS = [
+  "#e9c46a",
+  "#7fb8e6",
+  "#9cc58a",
+  "#5fc7b8",
+  "#f29bb1",
+  "#b9a3e8",
+  "#f2a46b",
+  "#d9d4ca",
+  "#94a3b8",
+  "#f6bd60",
+];
+
+// Exact 36 tables (5-40) matching the verified iPlan sketch (813x768) & Step 0 ground truth.
+export const IPLAN_SEED_TABLES = [
+  { num: 19, x: 178, y: 225, shape: "square", finish: "wood", rotation: 0 },
+  { num: 18, x: 242, y: 225, shape: "round", finish: "wood", rotation: 0 },
+  { num: 32, x: 312, y: 225, shape: "square", finish: "linen", rotation: 0 },
+  { num: 17, x: 178, y: 290, shape: "round", finish: "wood", rotation: 0 },
+  { num: 15, x: 242, y: 290, shape: "square", finish: "wood", rotation: 0 },
+  { num: 38, x: 312, y: 290, shape: "square", finish: "linen", rotation: 0 },
+  { num: 14, x: 178, y: 350, shape: "square", finish: "wood", rotation: 0 },
+  { num: 16, x: 242, y: 350, shape: "square", finish: "linen", rotation: 0 },
+  { num: 35, x: 315, y: 387, shape: "knight", finish: "wood", rotation: 90 },
+  { num: 9, x: 178, y: 418, shape: "square", finish: "linen", rotation: 0 },
+  { num: 10, x: 242, y: 418, shape: "square", finish: "linen", rotation: 0 },
+  { num: 39, x: 178, y: 483, shape: "square", finish: "linen", rotation: 0 },
+  { num: 7, x: 262, y: 483, shape: "rect", finish: "wood", rotation: 0 },
+  { num: 40, x: 178, y: 545, shape: "square", finish: "linen", rotation: 0 },
+  { num: 8, x: 262, y: 545, shape: "rect", finish: "wood", rotation: 0 },
+  { num: 23, x: 510, y: 225, shape: "round", finish: "wood", rotation: 0 },
+  { num: 26, x: 575, y: 225, shape: "square", finish: "wood", rotation: 0 },
+  { num: 37, x: 510, y: 290, shape: "square", finish: "linen", rotation: 0 },
+  { num: 27, x: 575, y: 290, shape: "round", finish: "wood", rotation: 0 },
+  { num: 36, x: 510, y: 387, shape: "knight", finish: "wood", rotation: 90 },
+  { num: 25, x: 575, y: 350, shape: "square", finish: "wood", rotation: 0 },
+  { num: 12, x: 575, y: 418, shape: "square", finish: "linen", rotation: 0 },
+  { num: 6, x: 560, y: 483, shape: "rect", finish: "wood", rotation: 0 },
+  { num: 5, x: 560, y: 545, shape: "rect", finish: "wood", rotation: 0 },
+  { num: 20, x: 640, y: 225, shape: "square", finish: "linen", rotation: 0 },
+  { num: 28, x: 705, y: 225, shape: "square", finish: "linen", rotation: 0 },
+  { num: 24, x: 640, y: 290, shape: "square", finish: "wood", rotation: 0 },
+  { num: 30, x: 705, y: 290, shape: "square", finish: "linen", rotation: 0 },
+  { num: 22, x: 640, y: 350, shape: "square", finish: "linen", rotation: 0 },
+  { num: 21, x: 705, y: 350, shape: "square", finish: "linen", rotation: 0 },
+  { num: 11, x: 640, y: 418, shape: "square", finish: "linen", rotation: 0 },
+  { num: 13, x: 705, y: 418, shape: "square", finish: "linen", rotation: 0 },
+  { num: 29, x: 640, y: 483, shape: "square", finish: "linen", rotation: 0 },
+  { num: 34, x: 705, y: 483, shape: "square", finish: "linen", rotation: 0 },
+  { num: 33, x: 640, y: 545, shape: "square", finish: "linen", rotation: 0 },
+  { num: 31, x: 705, y: 545, shape: "square", finish: "linen", rotation: 0 },
+];
+
+export const IPLAN_SEED_DECOR = [
+  { id: "d1", kind: "bar", label: "בר", x: 412, y: 391, w: 88, h: 62, rot: 0 },
+  { id: "d2", kind: "stand", label: "עמדה", x: 419, y: 646, w: 70, h: 44, rot: 0 },
+];
+
+const clampNum = (v, min, max) => Math.max(min, Math.min(max, v));
+
+export function normalizeTableShape(shape, type) {
+  if (type === "knight" || shape === "knight") return "knight";
+  return ["round", "square", "rect"].includes(shape) ? shape : "square";
+}
+
+export function normalizeTableFinish(finish) {
+  return finish === "wood" ? "wood" : "linen";
+}
+
+export function normalizeTableRotation(rot) {
+  const n = Number(rot);
+  if (!Number.isFinite(n)) return 0;
+  return ((Math.round(n) % 360) + 360) % 360;
+}
+
+export function normalizeDecorItem(item, fallbackId = "d1") {
+  if (!item || typeof item !== "object") return null;
+  const kind = Object.hasOwn(DECOR_KINDS, item.kind) ? item.kind : "stand";
+  const def = DECOR_KINDS[kind];
+  const x = Number.isFinite(Number(item.x)) ? Math.round(Number(item.x)) : 410;
+  const y = Number.isFinite(Number(item.y)) ? Math.round(Number(item.y)) : 420;
+  const w = Number.isFinite(Number(item.w)) ? clampNum(Math.round(Number(item.w)), 24, 320) : def.w;
+  const h = Number.isFinite(Number(item.h)) ? clampNum(Math.round(Number(item.h)), 20, 260) : def.h;
+  return {
+    id: String(item.id || fallbackId).slice(0, 40),
+    kind,
+    label: String(item.label ?? def.label).trim().slice(0, 40) || def.label,
+    x,
+    y,
+    w,
+    h,
+    rot: normalizeTableRotation(item.rot),
+  };
+}
+
+export function normalizeHallLayout(raw) {
+  const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
+  const world = obj.world && typeof obj.world === "object" ? obj.world : {};
+  const width = Number.isFinite(Number(world.width)) ? clampNum(Math.round(Number(world.width)), 300, 3000) : HALL_WORLD.width;
+  const height = Number.isFinite(Number(world.height)) ? clampNum(Math.round(Number(world.height)), 300, 3000) : HALL_WORLD.height;
+  const opacityRaw = Number(obj.backgroundOpacity);
+  const backgroundOpacity = Number.isFinite(opacityRaw) ? clampNum(opacityRaw, 0.1, 1) : 0.55;
+  const decor = Array.isArray(obj.decor)
+    ? obj.decor.map((d, i) => normalizeDecorItem(d, `d${i + 1}`)).filter(Boolean)
+    : [];
+  const meta = obj.meta && typeof obj.meta === "object" ? obj.meta : {};
+  return {
+    enabled: Boolean(obj.enabled),
+    world: { width, height },
+    backgroundUrl: typeof obj.backgroundUrl === "string" ? obj.backgroundUrl : "",
+    backgroundOpacity,
+    decor,
+    meta: {
+      seededFrom: typeof meta.seededFrom === "string" ? meta.seededFrom : "",
+      updatedAt: typeof meta.updatedAt === "string" ? meta.updatedAt : null,
+    },
+  };
+}
+
+function spread(n, len) {
+  if (n <= 1) return [0];
+  return Array.from({ length: n }, (_, i) => -len / 2 + (i * len) / (n - 1));
+}
+
+/**
+ * Clockwise chair coordinates [x, y, angleDeg] around an unrotated table.
+ */
+export function getChairSlots(shape = "square", cap = 12) {
+  const safeShape = TABLE_SHAPES[shape] ? shape : "square";
+  const { w, h } = TABLE_SHAPES[safeShape];
+  const off = 6.2;
+  const count = Math.max(4, Math.round(Number(cap) || (safeShape === "knight" ? 24 : 12)));
+
+  if (safeShape === "round") {
+    return Array.from({ length: count }, (_, i) => {
+      const a = (-90 + (i * 360) / count) * (Math.PI / 180);
+      const r = w / 2 + off;
+      return [Math.cos(a) * r, Math.sin(a) * r, (i * 360) / count];
+    });
+  }
+
+  const [nLong, nEnd] =
+    safeShape === "square"
+      ? [count / 4, count / 4]
+      : [Math.max(2, (count - 4) / 2), 2];
+  const xs = spread(Math.round(nLong), w * (safeShape === "square" ? 0.7 : 0.82));
+  const ys = spread(Math.round(nEnd), h * (safeShape === "square" ? 0.7 : 0.5));
+  const top = xs.map((x) => [x, -(h / 2 + off), 0]);
+  const right = ys.map((y) => [w / 2 + off, y, 90]);
+  const bottom = [...xs].reverse().map((x) => [x, h / 2 + off, 180]);
+  const left = [...ys].reverse().map((y) => [-(w / 2 + off), y, 270]);
+  return [...top, ...right, ...bottom, ...left];
+}
+
+function guestSeatsForSeed(guest) {
+  const base = Math.max(1, Math.round(Number(guest?.seats) || 1));
+  if (guest?.rsvp === "confirmed" && guest.attendingCount != null && Number(guest.attendingCount) > 0) {
+    return Math.round(Number(guest.attendingCount));
+  }
+  return base;
+}
+
+export function compareTablesByOrder(a, b) {
+  const numA = extractTableNumber(a?.name);
+  const numB = extractTableNumber(b?.name);
+  if (numA != null && numB != null && numA !== numB) {
+    return numA - numB;
+  }
+  if (numA != null && numB == null) return -1;
+  if (numA == null && numB != null) return 1;
+  const cmp = String(a?.name || "").localeCompare(String(b?.name || ""), "he", {
+    numeric: true,
+    sensitivity: "base",
+  });
+  if (cmp !== 0) return cmp;
+  return (Number(a?.id) || 0) - (Number(b?.id) || 0);
+}
+
+/**
+ * Pure idempotent planner for loading the verified 36-table iPlan hall layout.
+ * - Matches existing tables flexibly by extracted table number ("5", "שולחן 5", "#5").
+ * - Preserves 100% of existing `id`, `name`, `subtitle`, and `guestIds`.
+ * - Warns and refuses to shrink a knight table if it currently seats > 12 people.
+ * - Creates missing tables empty.
+ */
+export function planIplanHallSeed({ tables = [], guests = [], nextIdFn = null } = {}) {
+  const guestById = new Map();
+  for (const g of Array.isArray(guests) ? guests : []) {
+    if (g && g.id != null) guestById.set(g.id, g);
+  }
+
+  const nextTables = (Array.isArray(tables) ? tables : []).map((t) => ({
+    ...t,
+    guestIds: Array.isArray(t.guestIds) ? [...t.guestIds] : [],
+  }));
+
+  let maxId = nextTables.reduce((m, t) => Math.max(m, Number(t.id) || 0), 0);
+  const allocId = () => {
+    if (typeof nextIdFn === "function") return nextIdFn(nextTables);
+    maxId += 1;
+    return maxId;
+  };
+
+  const indexByNum = new Map();
+  for (let i = 0; i < nextTables.length; i++) {
+    const num = extractTableNumber(nextTables[i].name);
+    if (num != null && !indexByNum.has(num)) {
+      indexByNum.set(num, i);
+    }
+  }
+
+  let updatedCount = 0;
+  let createdCount = 0;
+  let preservedGuestsCount = 0;
+  const warnings = [];
+
+  for (const seed of IPLAN_SEED_TABLES) {
+    const existingIdx = indexByNum.get(seed.num);
+    const seedType = seed.shape === "knight" ? "knight" : "standard";
+
+    if (existingIdx != null) {
+      const existing = nextTables[existingIdx];
+      const usedSeats = existing.guestIds.reduce((sum, gid) => {
+        const g = guestById.get(gid);
+        return sum + (g ? guestSeatsForSeed(g) : 0);
+      }, 0);
+      preservedGuestsCount += existing.guestIds.length;
+
+      let finalType = seedType;
+      let finalShape = seed.shape;
+      if (existing.type === "knight" && seedType !== "knight" && usedSeats > 12) {
+        finalType = "knight";
+        finalShape = "knight";
+        warnings.push(
+          `שולחן ${seed.num} (${existing.name}) נשאר כשולחן אבירים (24) כי יושבים בו כרגע ${usedSeats} מקומות.`
+        );
+      }
+
+      nextTables[existingIdx] = {
+        ...existing,
+        type: finalType,
+        x: seed.x,
+        y: seed.y,
+        rotation: normalizeTableRotation(seed.rotation),
+        shape: finalShape,
+        finish: normalizeTableFinish(seed.finish),
+      };
+      updatedCount += 1;
+    } else {
+      const created = {
+        id: allocId(),
+        name: `שולחן ${seed.num}`,
+        subtitle: "",
+        type: seedType,
+        guestIds: [],
+        x: seed.x,
+        y: seed.y,
+        rotation: normalizeTableRotation(seed.rotation),
+        shape: seed.shape,
+        finish: normalizeTableFinish(seed.finish),
+      };
+      nextTables.push(created);
+      indexByNum.set(seed.num, nextTables.length - 1);
+      createdCount += 1;
+    }
+  }
+
+  nextTables.sort(compareTablesByOrder);
+
+  return {
+    nextTables,
+    nextDecor: IPLAN_SEED_DECOR.map((d) => ({ ...d })),
+    updatedCount,
+    createdCount,
+    preservedGuestsCount,
+    warnings,
+  };
+}

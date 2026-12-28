@@ -1243,3 +1243,18 @@ export async function triggerIplanSeatingSync(weddingId, { source = "client", ve
   return data;
 }
 
+export async function analyzeHallSketchImage(weddingId, { imageBase64, mimeType, width, height }) {
+  requireWeddingId(weddingId);
+  requireAuth();
+  const call = httpsCallable(functions, "analyzeHallSketch", { timeout: 180_000 });
+  const { data } = await call({
+    env: FIREBASE_ENV,
+    weddingId,
+    imageBase64,
+    mimeType,
+    width,
+    height,
+  });
+  return data;
+}
+

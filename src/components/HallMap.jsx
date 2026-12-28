@@ -19,6 +19,7 @@ import {
   RotateCw,
   Scan,
   Search,
+  Sparkles,
   Trash2,
   Upload,
   UserPlus,
@@ -27,6 +28,7 @@ import {
 } from "lucide-react";
 import SeatingMoveMenu from "./SeatingMoveMenu.jsx";
 import { HallMapSeedModal } from "./HallMapSeedModal.jsx";
+import { HallSketchAiModal } from "./HallSketchAiModal.jsx";
 import { extractTableNumber } from "../lib/iplanSeatingPush.js";
 import {
   DECOR_KINDS,
@@ -135,6 +137,7 @@ export default function HallMap({
   hallLayout,
   onUpdateHallLayout,
   onUploadBackground,
+  onAnalyzeSketch = null,
   assign,
   unassign,
   moveGuest,
@@ -173,6 +176,7 @@ export default function HallMap({
   const [editDragOffset, setEditDragOffset] = useState(null); // { kind, id, x, y }
   const [uploadingBg, setUploadingBg] = useState(false);
   const [seedOpen, setSeedOpen] = useState(false);
+  const [aiModalOpen, setAiModalOpen] = useState(false);
   const [highlightTableId, setHighlightTableId] = useState(null);
   const [addToTableOpen, setAddToTableOpen] = useState(false);
   const [addSearch, setAddSearch] = useState("");
@@ -1281,6 +1285,25 @@ export default function HallMap({
 
         {editSubTab === "sketch" && (
           <div className="space-y-3">
+            {/* AI automatic sketch detection */}
+            {onAnalyzeSketch && (isAdmin || isOwner) && (
+              <div className="rounded-2xl border border-gold-300 bg-gradient-to-b from-gold-50 to-white p-3 shadow-2xs">
+                <p className="mb-1 flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                  <Sparkles size={14} className="text-gold-600" /> זיהוי אוטומטי מתמונת סקיצה (<bdi dir="ltr">AI</bdi>)
+                </p>
+                <p className="mb-2.5 text-[11px] leading-relaxed text-slate-600">
+                  העלו תמונה של הסקיצה המעודכנת והמערכת תזהה שולחנות, מיקומים, צורות וכיסאות לאישורכם.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setAiModalOpen(true)}
+                  className="btn-primary min-h-11 w-full justify-center text-xs sm:min-h-10"
+                >
+                  <Sparkles size={14} /> זהה שולחנות מסקיצה (<bdi dir="ltr">AI</bdi>)
+                </button>
+              </div>
+            )}
+
             {/* Sketch background image */}
             <div className="rounded-2xl border border-slate-200/80 bg-white p-3">
               <p className="mb-1 flex items-center gap-1.5 text-xs font-bold text-slate-800">
@@ -1961,7 +1984,7 @@ export default function HallMap({
                   width={HALL_WORLD.width}
                   height={HALL_WORLD.height}
                   opacity={hallLayout.backgroundOpacity ?? 0.55}
-                  preserveAspectRatio="none"
+                  preserveAspectRatio="xMidYMid meet"
                 />
               )}
 
@@ -2266,6 +2289,16 @@ export default function HallMap({
                     <LayoutGrid size={16} />
                     <span>טען 36 שולחנות מהסקיצה של <bdi dir="ltr">iPlan</bdi></span>
                   </button>
+                  {onAnalyzeSketch && (isAdmin || isOwner) && (
+                    <button
+                      type="button"
+                      onClick={() => setAiModalOpen(true)}
+                      className="btn-secondary min-h-11 w-full justify-center text-xs"
+                    >
+                      <Sparkles size={15} />
+                      <span>זהה שולחנות מתמונת סקיצה (<bdi dir="ltr">AI</bdi>)</span>
+                    </button>
+                  )}
                   {unplacedTables.length > 0 && (
                     <button
                       type="button"
@@ -2534,6 +2567,31 @@ export default function HallMap({
         plan={seedPlan}
         onConfirm={confirmApplySeed}
         onClose={() => setSeedOpen(false)}
+      />
+      <HallSketchAiModal
+        open={aiModalOpen}
+        onClose={() => setAiModalOpen(false)}
+        existingTables={tables}
+        guests={guests}
+        onAnalyzeSketch={onAnalyzeSketch}
+        onUploadBackground={isOwner ? onUploadBackground : null}
+        onApply={async ({ plan, backgroundUrl, meta }) => {
+          setTables(plan.nextTables);
+          onUpdateHallLayout?.((prev) => ({
+            ...prev,
+            enabled: true,
+            ...(backgroundUrl ? { backgroundUrl } : {}),
+            ...(plan.nextDecor?.length ? { decor: plan.nextDecor } : {}),
+            meta: {
+              seededFrom: meta?.model ? `ai:${meta.model}` : "ai-sketch",
+              updatedAt: new Date().toISOString(),
+            },
+          }));
+          notify?.(
+            `הוחלו ${plan.summary.totalDraft} שולחנות מהסקיצה (${plan.summary.createdCount} חדשים, ${plan.summary.updatedCount} עודכנו) ✓`,
+            { tone: "success" }
+          );
+        }}
       />
     </div>
   );

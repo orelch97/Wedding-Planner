@@ -3,7 +3,7 @@
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
 import path from "node:path";
 
-const files = ["iplanSync.js", "guestImport.js", "guestDuplicates.js", "entityMap.js", "iplanSeatingPush.js"];
+const files = ["iplanSync.js", "guestImport.js", "guestDuplicates.js", "entityMap.js", "iplanSeatingPush.js", "hallLayout.js", "hallSketchAi.js"];
 const src = path.resolve("src/lib");
 const dest = path.resolve("functions/shared");
 const check = process.argv.includes("--check");

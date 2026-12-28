@@ -151,6 +151,7 @@ import {
   vendorFileUrl,
   uploadCountdownBackground,
   uploadHallSketchBackground,
+  analyzeHallSketchImage,
   deleteWedding,
   ensureMyWedding,
   migrateVendorIds,
@@ -169,6 +170,7 @@ import { IplanSeatingAuditModal } from "./components/IplanSeatingAuditModal.jsx"
 import SeatingMoveMenu from "./components/SeatingMoveMenu.jsx";
 import HallMap from "./components/HallMap.jsx";
 import { HallMapSeedModal } from "./components/HallMapSeedModal.jsx";
+import { HallSketchAiModal } from "./components/HallSketchAiModal.jsx";
 import { compareTablesByOrder, normalizeHallLayout, planIplanHallSeed } from "./lib/hallLayout.js";
 import { pushSeatingViaExtension, verifySeatingViaExtension } from "./lib/iplanSeatingBridge.js";
 import { computeSeatingSignature, extractTableNumber } from "./lib/iplanSeatingPush.js";
@@ -6064,6 +6066,7 @@ function Seating({
   hallLayout = null,
   onUpdateHallLayout = null,
   onUploadHallBackground = null,
+  onAnalyzeHallSketch = null,
   isAdmin = false,
   isOwner = false,
 }) {
@@ -6080,6 +6083,7 @@ function Seating({
   const [iplanAuditOpen, setIplanAuditOpen] = useState(false);
   const [iplanAuditTableNum, setIplanAuditTableNum] = useState(null);
   const [cardsSeedOpen, setCardsSeedOpen] = useState(false);
+  const [cardsAiOpen, setCardsAiOpen] = useState(false);
   const [editingTableId, setEditingTableId] = useState(null);
   const [editingTableName, setEditingTableName] = useState("");
   const [editingTableSubtitle, setEditingTableSubtitle] = useState("");
@@ -6639,6 +6643,7 @@ function Seating({
           hallLayout={hallLayout}
           onUpdateHallLayout={onUpdateHallLayout}
           onUploadBackground={onUploadHallBackground}
+          onAnalyzeSketch={onAnalyzeHallSketch}
           assign={assign}
           unassign={unassign}
           moveGuest={moveGuest}
@@ -6683,14 +6688,26 @@ function Seating({
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => setCardsSeedOpen(true)}
-            className="btn-primary min-h-11 w-full shrink-0 justify-center px-4 text-xs sm:w-auto"
-          >
-            <LayoutGrid size={15} />
-            <span>טען 36 שולחנות מהסקיצה של <bdi dir="ltr">iPlan</bdi></span>
-          </button>
+          <div className="flex w-full shrink-0 flex-col gap-2 sm:w-auto sm:flex-row">
+            <button
+              type="button"
+              onClick={() => setCardsSeedOpen(true)}
+              className="btn-primary min-h-11 w-full justify-center px-4 text-xs sm:w-auto"
+            >
+              <LayoutGrid size={15} />
+              <span>טען 36 שולחנות מהסקיצה של <bdi dir="ltr">iPlan</bdi></span>
+            </button>
+            {onAnalyzeHallSketch && (
+              <button
+                type="button"
+                onClick={() => setCardsAiOpen(true)}
+                className="btn-secondary min-h-11 w-full justify-center px-4 text-xs sm:w-auto"
+              >
+                <Sparkles size={15} />
+                <span>זהה מסקיצה (<bdi dir="ltr">AI</bdi>)</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
 
@@ -7089,6 +7106,32 @@ function Seating({
         plan={cardsSeedPlan}
         onConfirm={confirmCardsSeed}
         onClose={() => setCardsSeedOpen(false)}
+      />
+      <HallSketchAiModal
+        open={cardsAiOpen}
+        onClose={() => setCardsAiOpen(false)}
+        existingTables={tables}
+        guests={guests}
+        onAnalyzeSketch={onAnalyzeHallSketch}
+        onUploadBackground={isOwner ? onUploadHallBackground : null}
+        onApply={async ({ plan, backgroundUrl, meta }) => {
+          setTables(plan.nextTables);
+          onUpdateHallLayout?.((prev) => ({
+            ...prev,
+            enabled: true,
+            ...(backgroundUrl ? { backgroundUrl } : {}),
+            ...(plan.nextDecor?.length ? { decor: plan.nextDecor } : {}),
+            meta: {
+              seededFrom: meta?.model ? `ai:${meta.model}` : "ai-sketch",
+              updatedAt: new Date().toISOString(),
+            },
+          }));
+          setSeatingView("map");
+          notify?.(
+            `הוחלו ${plan.summary.totalDraft} שולחנות מהסקיצה (${plan.summary.createdCount} חדשים, ${plan.summary.updatedCount} עודכנו) ✓`,
+            { tone: "success" }
+          );
+        }}
       />
     </Card>
   );
@@ -14003,6 +14046,11 @@ function WeddingApp({
                 onUploadHallBackground={
                   cloudEnabled && weddingId && isOwner
                     ? (file) => uploadHallSketchBackground(weddingId, file)
+                    : null
+                }
+                onAnalyzeHallSketch={
+                  cloudEnabled && weddingId && (isOwner || adminAllowed)
+                    ? (payload) => analyzeHallSketchImage(weddingId, payload)
                     : null
                 }
                 isAdmin={adminAllowed || !isCloudConfigured}

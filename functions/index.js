@@ -21,8 +21,12 @@
 
 const { onCall, onRequest, HttpsError } = require("firebase-functions/v2/https");
 const { onSchedule } = require("firebase-functions/v2/scheduler");
+const { defineSecret } = require("firebase-functions/params");
 const { downloadIplanRows, planAutoChanges } = require("./iplanServerSync.js");
 const { syncWeddingSeatingToIplan } = require("./iplanSeatingServerSync.js");
+const { analyzeSketchWithGemini } = require("./hallSketchAi.js");
+
+const GEMINI_API_KEY = defineSecret("GEMINI_API_KEY");
 const { initializeApp } = require("firebase-admin/app");
 const { getAuth } = require("firebase-admin/auth");
 const { getFirestore, FieldValue } = require("firebase-admin/firestore");
@@ -1623,6 +1627,133 @@ async function storeIplanSnapshot(env, weddingId, { rows, eventId, capturedAt, d
     return true;
   });
 }
+
+/* =============================================================================
+ *  analyzeHallSketch — AI vision analysis of an uploaded hall sketch image
+ * -----------------------------------------------------------------------------
+ *  Allowed for wedding owners or the app admin. Uses GEMINI_API_KEY secret on
+ *  the server only (never exposed to clients) and enforces an hourly quota.
+ * ========================================================================== */
+
+const ALLOWED_SKETCH_MIMES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const MAX_SKETCH_BYTES = 6 * 1024 * 1024;
+const SKETCH_WINDOW_MS = 60 * 60 * 1000;
+
+exports.analyzeHallSketch = onCall(
+  {
+    region: REGION,
+    timeoutSeconds: 180,
+    memory: "512MiB",
+    secrets: [GEMINI_API_KEY],
+  },
+  async (request) => {
+    const uid = requireAuth(request);
+    const data = request.data || {};
+    const env = envOf(data);
+    const weddingId = String(data.weddingId || "").trim();
+    if (!weddingId) {
+      throw new HttpsError("invalid-argument", "חסר מזהה חתונה.");
+    }
+
+    const email = String(request.auth.token?.email || "").toLowerCase();
+    const isAdmin = email === ADMIN_EMAIL;
+    if (!isAdmin) {
+      await requireOwner(env, weddingId, uid);
+    } else {
+      const snap = await weddingRef(env, weddingId).get();
+      if (!snap.exists) throw new HttpsError("not-found", "החתונה לא נמצאה.");
+    }
+
+    const mimeType = String(data.mimeType || "").trim().toLowerCase();
+    if (!ALLOWED_SKETCH_MIMES.has(mimeType)) {
+      throw new HttpsError("invalid-argument", "סוג קובץ לא נתמך (PNG, JPG או WEBP בלבד).");
+    }
+
+    const imageBase64 = String(data.imageBase64 || "").trim();
+    if (!imageBase64) {
+      throw new HttpsError("invalid-argument", "חסר תוכן תמונת הסקיצה.");
+    }
+    const approxBytes = Math.floor((imageBase64.length * 3) / 4);
+    if (approxBytes > MAX_SKETCH_BYTES) {
+      throw new HttpsError("invalid-argument", "התמונה גדולה מדי (עד 6MB לאחר עיבוד).");
+    }
+
+    const width = Math.round(Number(data.width));
+    const height = Math.round(Number(data.height));
+    if (
+      !Number.isFinite(width) ||
+      !Number.isFinite(height) ||
+      width < 100 ||
+      height < 100 ||
+      width > 8000 ||
+      height > 8000
+    ) {
+      throw new HttpsError("invalid-argument", "מידות התמונה אינן תקינות.");
+    }
+
+    // Rolling 1-hour rate limit per wedding (owner: 15/h, admin: 40/h)
+    const maxPerHour = isAdmin ? 40 : 15;
+    const quotaRef = weddingRef(env, weddingId).collection("settings").doc("aiQuota");
+    const nowMs = Date.now();
+    await db.runTransaction(async (tx) => {
+      const snap = await tx.get(quotaRef);
+      const prev = snap.exists ? snap.data() || {} : {};
+      const calls = Array.isArray(prev.sketchCalls)
+        ? prev.sketchCalls.filter((ts) => Number.isFinite(ts) && nowMs - ts < SKETCH_WINDOW_MS)
+        : [];
+      if (calls.length >= maxPerHour) {
+        throw new HttpsError(
+          "resource-exhausted",
+          "הגעתם למגבלת ניתוחי הסקיצה לשעה האחרונה. נסו שוב מאוחר יותר."
+        );
+      }
+      calls.push(nowMs);
+      tx.set(quotaRef, { sketchCalls: calls, updatedAt: FieldValue.serverTimestamp() }, { merge: true });
+    });
+
+    const apiKey = (emulatorMode ? process.env.GEMINI_API_KEY : GEMINI_API_KEY.value()) || "";
+    try {
+      return await analyzeSketchWithGemini({
+        apiKey,
+        imageBase64,
+        mimeType,
+        width,
+        height,
+      });
+    } catch (err) {
+      const raw = String(err?.rawMessage || err?.message || "");
+      console.error("analyzeHallSketch failed:", raw.slice(0, 400));
+      if (err?.code === "missing_api_key") {
+        throw new HttpsError("failed-precondition", "מפתח ה־AI עדיין לא הוגדר בשרת.");
+      }
+      if (err?.status === 402 || /\b402\b|payment|billing|balance/i.test(raw)) {
+        throw new HttpsError(
+          "failed-precondition",
+          "יתרת החיוב בחשבון Gemini AI אזלה. יש להשלים תשלום ולנסות שוב."
+        );
+      }
+      if (err?.status === 429 || /\b429\b|quota|rate limit/i.test(raw)) {
+        throw new HttpsError(
+          "resource-exhausted",
+          "עומס זמני בשירות Gemini AI. המתינו דקה ונסו שוב."
+        );
+      }
+      if (/timeout|deadline|aborted/i.test(raw)) {
+        throw new HttpsError(
+          "deadline-exceeded",
+          "הניתוח ארך זמן רב מדי. נסו תמונה ברורה יותר או הקטינו אותה ונסו שוב."
+        );
+      }
+      if (err?.code === "invalid_json") {
+        throw new HttpsError(
+          "internal",
+          "לא התקבל פלט תקין ממודל ה־AI. נסו להריץ שוב."
+        );
+      }
+      throw new HttpsError("internal", "ניתוח הסקיצה נכשל. נסו שוב בעוד מספר רגעים.");
+    }
+  }
+);
 
 //  Exposed only to the emulator test, never in a deployment.
 if (process.env.IPLAN_SERVER_SYNC_TEST === "1") {

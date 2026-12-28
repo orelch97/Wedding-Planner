@@ -38,7 +38,10 @@ import {
   TABLE_FINISHES,
   TABLE_SHAPES,
   compareTablesByOrder,
+  computeBackgroundClipRect,
+  computeFallbackAutoCrop,
   getChairSlots,
+  normalizeBackgroundCrop,
   normalizeTableFinish,
   normalizeTableRotation,
   normalizeTableShape,
@@ -330,25 +333,70 @@ export default function HallMap({
     [seatsUsed, tableCapacity]
   );
 
+  const bgUrl = hallLayout?.backgroundUrl || "";
+  const bgCropRaw = hallLayout?.backgroundCrop ?? null;
+  const bgSeededFrom = hallLayout?.meta?.seededFrom || "";
+  const bgDecor = hallLayout?.decor;
+
+  const effectiveBackgroundCrop = useMemo(() => {
+    if (!bgUrl) return null;
+    if (bgCropRaw != null) return normalizeBackgroundCrop(bgCropRaw);
+    if (String(bgSeededFrom).startsWith("ai:")) {
+      return computeFallbackAutoCrop({
+        placedTables,
+        decor: bgDecor || [],
+        world: HALL_WORLD,
+      });
+    }
+    return { top: 0, right: 0, bottom: 0, left: 0 };
+  }, [bgUrl, bgCropRaw, bgSeededFrom, bgDecor, placedTables]);
+
+  const bgClipRect = useMemo(
+    () => computeBackgroundClipRect(effectiveBackgroundCrop, HALL_WORLD),
+    [effectiveBackgroundCrop]
+  );
+
   const computeFitViewBox = useCallback(() => {
     const el = mapWrapRef.current;
-    if (!el) return { x: 84, y: 162, w: 698, h: 544 };
+    const hasCustomBg = Boolean(hallLayout?.backgroundUrl);
+    let bounds = HALL_BOUNDS;
+    if (hasCustomBg) {
+      let minX = bgClipRect.x;
+      let minY = bgClipRect.y;
+      let maxX = bgClipRect.x + bgClipRect.w;
+      let maxY = bgClipRect.y + bgClipRect.h;
+      for (const t of placedTables) {
+        const tx = Number(t.x);
+        const ty = Number(t.y);
+        if (!Number.isFinite(tx) || !Number.isFinite(ty)) continue;
+        minX = Math.min(minX, tx - 28);
+        minY = Math.min(minY, ty - 28);
+        maxX = Math.max(maxX, tx + 28);
+        maxY = Math.max(maxY, ty + 28);
+      }
+      minX = clamp(minX, 0, HALL_WORLD.width);
+      minY = clamp(minY, 0, HALL_WORLD.height);
+      maxX = clamp(maxX, minX + 80, HALL_WORLD.width);
+      maxY = clamp(maxY, minY + 80, HALL_WORLD.height);
+      bounds = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+    }
+    if (!el) return { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h };
     const r = el.getBoundingClientRect();
-    if (!r.width || !r.height) return { x: 84, y: 162, w: 698, h: 544 };
+    if (!r.width || !r.height) return { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h };
     const top = 62;
     const bottom = 44;
     const side = 12;
     const s = Math.max(
-      HALL_BOUNDS.w / Math.max(100, r.width - side * 2),
-      HALL_BOUNDS.h / Math.max(100, r.height - top - bottom)
+      bounds.w / Math.max(100, r.width - side * 2),
+      bounds.h / Math.max(100, r.height - top - bottom)
     );
     return {
-      x: HALL_BOUNDS.x + HALL_BOUNDS.w / 2 - (r.width * s) / 2,
-      y: HALL_BOUNDS.y - top * s,
+      x: bounds.x + bounds.w / 2 - (r.width * s) / 2,
+      y: bounds.y - top * s,
       w: r.width * s,
       h: r.height * s,
     };
-  }, []);
+  }, [hallLayout?.backgroundUrl, bgClipRect, placedTables]);
 
   const fitAll = useCallback(() => {
     setVb(computeFitViewBox());
@@ -863,7 +911,7 @@ export default function HallMap({
     try {
       const url = await onUploadBackground(file);
       if (url) {
-        onUpdateHallLayout?.((prev) => ({ ...prev, backgroundUrl: url }));
+        onUpdateHallLayout?.((prev) => ({ ...prev, backgroundUrl: url, backgroundCrop: null }));
         notify?.("תמונת הסקיצה הועלתה בהצלחה ✓", { tone: "success" });
       }
     } catch (err) {
@@ -1353,9 +1401,87 @@ export default function HallMap({
                       className="mt-1 w-full accent-gold-500"
                     />
                   </label>
+                  <div className="rounded-xl border border-linen-200 bg-linen-50/70 p-2.5">
+                    <div className="mb-2 flex items-center justify-between gap-2">
+                      <p className="text-[11px] font-bold text-slate-700">חיתוך שולי התמונה</p>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateHallLayout?.((prev) => ({
+                              ...prev,
+                              backgroundCrop: computeFallbackAutoCrop({
+                                placedTables,
+                                decor: prev.decor || [],
+                                world: HALL_WORLD,
+                              }),
+                            }))
+                          }
+                          className="min-h-8 rounded-lg bg-gold-50 px-2 text-[11px] font-bold text-gold-700 ring-1 ring-gold-200 transition hover:bg-gold-100 sm:min-h-7"
+                        >
+                          חיתוך חכם
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateHallLayout?.((prev) => ({
+                              ...prev,
+                              backgroundCrop: { top: 0, right: 0, bottom: 0, left: 0 },
+                            }))
+                          }
+                          className="min-h-8 rounded-lg bg-white px-2 text-[11px] font-semibold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-50 sm:min-h-7"
+                        >
+                          איפוס
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-x-3 gap-y-2">
+                      {[
+                        { key: "top", label: "למעלה" },
+                        { key: "bottom", label: "למטה" },
+                        { key: "right", label: "ימין" },
+                        { key: "left", label: "שמאל" },
+                      ].map(({ key, label }) => {
+                        const val = effectiveBackgroundCrop?.[key] ?? 0;
+                        return (
+                          <label key={key} className="block text-[11px] font-medium text-slate-600">
+                            <span className="flex items-center justify-between gap-1">
+                              <span>{label}</span>
+                              <span className="font-semibold text-slate-700 tabular-nums">{val}%</span>
+                            </span>
+                            <input
+                              type="range"
+                              min="0"
+                              max="35"
+                              step="1"
+                              value={val}
+                              aria-label={`חיתוך ${label}`}
+                              onChange={(e) => {
+                                const nextVal = Number(e.target.value);
+                                onUpdateHallLayout?.((prev) => {
+                                  const base =
+                                    prev.backgroundCrop != null
+                                      ? prev.backgroundCrop
+                                      : effectiveBackgroundCrop || { top: 0, right: 0, bottom: 0, left: 0 };
+                                  return {
+                                    ...prev,
+                                    backgroundCrop: normalizeBackgroundCrop({ ...base, [key]: nextVal }),
+                                  };
+                                });
+                              }}
+                              className="mt-0.5 h-5 w-full accent-gold-500"
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                    <p className="mt-1.5 text-[10px] leading-snug text-slate-500">
+                      מסיר שולי צילום מסך (כגון כפתורי זום) בלי להזיז את מיקומי השולחנות.
+                    </p>
+                  </div>
                   <button
                     type="button"
-                    onClick={() => onUpdateHallLayout?.((prev) => ({ ...prev, backgroundUrl: "" }))}
+                    onClick={() => onUpdateHallLayout?.((prev) => ({ ...prev, backgroundUrl: "", backgroundCrop: null }))}
                     className="min-h-10 w-full rounded-xl bg-rose-50 text-xs font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100 sm:min-h-9"
                   >
                     הסר תמונת רקע
@@ -1927,53 +2053,68 @@ export default function HallMap({
                 <filter id="hm-softShadow" x="-40%" y="-40%" width="180%" height="180%">
                   <feDropShadow dx="1" dy="1.6" stdDeviation="1.4" floodColor="#000" floodOpacity="0.26" />
                 </filter>
+                {hallLayout?.backgroundUrl && bgClipRect.hasCrop && (
+                  <clipPath id="hm-bgClip">
+                    <rect
+                      x={bgClipRect.x}
+                      y={bgClipRect.y}
+                      width={bgClipRect.w}
+                      height={bgClipRect.h}
+                      rx="8"
+                    />
+                  </clipPath>
+                )}
               </defs>
 
-              {/* Hall architecture */}
+              {/* Hall architecture (hidden when a custom sketch image is uploaded so walls never clash) */}
               <rect x="-400" y="-300" width="1700" height="1500" fill="url(#hm-paving)" />
-              <rect x="30" y="150" width="78" height="630" fill="#d4dfc6" />
-              <rect x="758" y="150" width="70" height="630" fill="#d4dfc6" />
-              <rect x="104" y="179" width="658" height="508" rx="2" fill="#1d1f23" />
-              <rect x="108" y="183" width="650" height="500" fill="url(#hm-tiles)" />
-              <path d="M598 196H752V660H702V598H598Z" fill="url(#hm-planks)" />
-              <path d="M598 196V598" stroke="rgba(0,0,0,0.35)" strokeWidth="2" />
-              <rect x="584" y="232" width="14" height="98" fill="url(#hm-lightWood)" />
-              <rect x="584" y="440" width="14" height="140" fill="url(#hm-lightWood)" />
-              <line x1="603" y1="199.5" x2="748" y2="199.5" stroke="#fbf7ef" strokeWidth="3" strokeDasharray="1.6 2.4" />
-              <rect x="752" y="205" width="5" height="370" fill="#dfe6ec" />
-              {COLUMNS_X.map((cx) => (
-                <rect key={cx} x={cx - 4} y="179" width="8" height="7" rx="1" fill="#16181b" />
-              ))}
-              {[0, 1, 2, 3, 4, 5].map((i) => (
-                <rect
-                  key={i}
-                  x="114"
-                  y={352 + i * 38}
-                  width="22"
-                  height="34"
-                  rx="2"
-                  fill="url(#hm-lightWood)"
-                  stroke="#b88c55"
-                  strokeWidth="0.8"
-                  filter="url(#hm-softShadow)"
-                />
-              ))}
-              <text x="125" y="466" transform="rotate(90 125 466)" textAnchor="middle" fontSize="7" fontWeight="700" fill="#7a5530" fontFamily="Heebo">
-                עמדות אוכל
-              </text>
-              <rect x="132" y="594" width="38" height="44" fill="none" stroke="#e3c493" strokeWidth="3" />
-              <rect x="220" y="671" width="290" height="11" rx="3" fill="#191919" />
-              <rect x="108" y="687" width="600" height="86" fill="#d2cdc3" />
-              <rect x="212" y="724" width="200" height="34" rx="2" fill="#f6f4ef" stroke="#e3dfd6" />
-              <Steps x={702} y={662} w={54} h={106} n={9} fill="#9b6237" line="#7a4a27" />
-              <text x="729" y="722" textAnchor="middle" fontSize="9" fontWeight="800" fill="#fff" fontFamily="Heebo">כניסה</text>
-              <path d="M729 703l-4 5h8z" fill="#fff" />
-              <Steps x={82} y={520} w={22} h={80} n={8} fill="#cbc6bc" line="#a9a398" />
-              <text x="70" y="560" transform="rotate(90 70 560)" textAnchor="middle" fontSize="7" fontWeight="700" fill="#6b665d" fontFamily="Heebo">מדרגות</text>
-              <text x="676" y="626" textAnchor="middle" fontSize="7" fontWeight="700" fill="#8a6237" fontFamily="Heebo" opacity="0.8">דק עץ</text>
-              {PALM_COORDS.map(([px, py, ps], idx) => (
-                <Palm key={idx} x={px} y={py} s={ps} />
-              ))}
+              {!hallLayout?.backgroundUrl && (
+                <>
+                  <rect x="30" y="150" width="78" height="630" fill="#d4dfc6" />
+                  <rect x="758" y="150" width="70" height="630" fill="#d4dfc6" />
+                  <rect x="104" y="179" width="658" height="508" rx="2" fill="#1d1f23" />
+                  <rect x="108" y="183" width="650" height="500" fill="url(#hm-tiles)" />
+                  <path d="M598 196H752V660H702V598H598Z" fill="url(#hm-planks)" />
+                  <path d="M598 196V598" stroke="rgba(0,0,0,0.35)" strokeWidth="2" />
+                  <rect x="584" y="232" width="14" height="98" fill="url(#hm-lightWood)" />
+                  <rect x="584" y="440" width="14" height="140" fill="url(#hm-lightWood)" />
+                  <line x1="603" y1="199.5" x2="748" y2="199.5" stroke="#fbf7ef" strokeWidth="3" strokeDasharray="1.6 2.4" />
+                  <rect x="752" y="205" width="5" height="370" fill="#dfe6ec" />
+                  {COLUMNS_X.map((cx) => (
+                    <rect key={cx} x={cx - 4} y="179" width="8" height="7" rx="1" fill="#16181b" />
+                  ))}
+                  {[0, 1, 2, 3, 4, 5].map((i) => (
+                    <rect
+                      key={i}
+                      x="114"
+                      y={352 + i * 38}
+                      width="22"
+                      height="34"
+                      rx="2"
+                      fill="url(#hm-lightWood)"
+                      stroke="#b88c55"
+                      strokeWidth="0.8"
+                      filter="url(#hm-softShadow)"
+                    />
+                  ))}
+                  <text x="125" y="466" transform="rotate(90 125 466)" textAnchor="middle" fontSize="7" fontWeight="700" fill="#7a5530" fontFamily="Heebo">
+                    עמדות אוכל
+                  </text>
+                  <rect x="132" y="594" width="38" height="44" fill="none" stroke="#e3c493" strokeWidth="3" />
+                  <rect x="220" y="671" width="290" height="11" rx="3" fill="#191919" />
+                  <rect x="108" y="687" width="600" height="86" fill="#d2cdc3" />
+                  <rect x="212" y="724" width="200" height="34" rx="2" fill="#f6f4ef" stroke="#e3dfd6" />
+                  <Steps x={702} y={662} w={54} h={106} n={9} fill="#9b6237" line="#7a4a27" />
+                  <text x="729" y="722" textAnchor="middle" fontSize="9" fontWeight="800" fill="#fff" fontFamily="Heebo">כניסה</text>
+                  <path d="M729 703l-4 5h8z" fill="#fff" />
+                  <Steps x={82} y={520} w={22} h={80} n={8} fill="#cbc6bc" line="#a9a398" />
+                  <text x="70" y="560" transform="rotate(90 70 560)" textAnchor="middle" fontSize="7" fontWeight="700" fill="#6b665d" fontFamily="Heebo">מדרגות</text>
+                  <text x="676" y="626" textAnchor="middle" fontSize="7" fontWeight="700" fill="#8a6237" fontFamily="Heebo" opacity="0.8">דק עץ</text>
+                  {PALM_COORDS.map(([px, py, ps], idx) => (
+                    <Palm key={idx} x={px} y={py} s={ps} />
+                  ))}
+                </>
+              )}
 
               {/* Optional sketch underlay */}
               {hallLayout?.backgroundUrl && (
@@ -1985,11 +2126,20 @@ export default function HallMap({
                   height={HALL_WORLD.height}
                   opacity={hallLayout.backgroundOpacity ?? 0.55}
                   preserveAspectRatio="xMidYMid meet"
+                  clipPath={bgClipRect.hasCrop ? "url(#hm-bgClip)" : undefined}
                 />
               )}
 
               {/* Edit mode grid */}
-              {editMode && <rect x="108" y="183" width="650" height="500" fill="url(#hm-editGrid)" />}
+              {editMode && (
+                <rect
+                  x={hallLayout?.backgroundUrl ? bgClipRect.x : 108}
+                  y={hallLayout?.backgroundUrl ? bgClipRect.y : 183}
+                  width={hallLayout?.backgroundUrl ? bgClipRect.w : 650}
+                  height={hallLayout?.backgroundUrl ? bgClipRect.h : 500}
+                  fill="url(#hm-editGrid)"
+                />
+              )}
 
               {/* Decor elements */}
               {(hallLayout?.decor || []).map((d) => {
@@ -2575,12 +2725,13 @@ export default function HallMap({
         guests={guests}
         onAnalyzeSketch={onAnalyzeSketch}
         onUploadBackground={isOwner ? onUploadBackground : null}
-        onApply={async ({ plan, backgroundUrl, meta }) => {
+        onApply={async ({ plan, backgroundUrl, backgroundCrop, meta }) => {
           setTables(plan.nextTables);
           onUpdateHallLayout?.((prev) => ({
             ...prev,
             enabled: true,
             ...(backgroundUrl ? { backgroundUrl } : {}),
+            ...(backgroundUrl && backgroundCrop ? { backgroundCrop } : {}),
             ...(plan.nextDecor?.length ? { decor: plan.nextDecor } : {}),
             meta: {
               seededFrom: meta?.model ? `ai:${meta.model}` : "ai-sketch",

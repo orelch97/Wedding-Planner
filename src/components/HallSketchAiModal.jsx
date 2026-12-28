@@ -21,6 +21,7 @@ import {
   HALL_WORLD,
   TABLE_FINISHES,
   TABLE_SHAPES,
+  computeBackgroundClipRect,
   normalizeTableFinish,
   normalizeTableRotation,
   normalizeTableShape,
@@ -77,6 +78,7 @@ export function HallSketchAiModal({
 
   const [draftTables, setDraftTables] = useState([]);
   const [draftDecor, setDraftDecor] = useState([]);
+  const [suggestedCrop, setSuggestedCrop] = useState(null);
   const [aiNotes, setAiNotes] = useState([]);
   const [aiMeta, setAiMeta] = useState(null);
   const [selectedId, setSelectedId] = useState(null);
@@ -91,6 +93,7 @@ export function HallSketchAiModal({
     setIsDraggingFile(false);
     setDraftTables([]);
     setDraftDecor([]);
+    setSuggestedCrop(null);
     setAiNotes([]);
     setAiMeta(null);
     setSelectedId(null);
@@ -111,6 +114,7 @@ export function HallSketchAiModal({
         setIsDraggingFile(false);
         setDraftTables([]);
         setDraftDecor([]);
+        setSuggestedCrop(null);
         setAiNotes([]);
         setAiMeta(null);
         setSelectedId(null);
@@ -158,6 +162,7 @@ export function HallSketchAiModal({
       }
       setDraftTables(draft.tables);
       setDraftDecor(Array.isArray(draft.decor) ? draft.decor : []);
+      setSuggestedCrop(draft.suggestedCrop || null);
       setAiNotes(Array.isArray(draft.notes) ? draft.notes : []);
       setAiMeta({
         model: res.model || HALL_SKETCH_MODEL,
@@ -173,6 +178,11 @@ export function HallSketchAiModal({
       setStep("upload");
     }
   };
+
+  const previewClipRect = useMemo(
+    () => computeBackgroundClipRect(suggestedCrop, HALL_WORLD),
+    [suggestedCrop]
+  );
 
   const analysis = useMemo(() => analyzeDraftTables(draftTables), [draftTables]);
 
@@ -323,6 +333,7 @@ export function HallSketchAiModal({
       await onApply?.({
         plan: applyPlan,
         backgroundUrl: uploadedBgUrl,
+        backgroundCrop: uploadedBgUrl ? suggestedCrop : null,
         meta: aiMeta,
       });
       resetState();
@@ -551,6 +562,19 @@ export function HallSketchAiModal({
                     className="block max-h-[48vh] w-full touch-none select-none bg-linen-100 lg:max-h-[50vh]"
                     aria-label="בדיקת טיוטת השולחנות מעל הסקיצה"
                   >
+                    {previewClipRect.hasCrop && (
+                      <defs>
+                        <clipPath id="ai-bgClip">
+                          <rect
+                            x={previewClipRect.x}
+                            y={previewClipRect.y}
+                            width={previewClipRect.w}
+                            height={previewClipRect.h}
+                            rx="8"
+                          />
+                        </clipPath>
+                      </defs>
+                    )}
                     <image
                       href={prepared.previewDataUrl}
                       x="0"
@@ -559,6 +583,7 @@ export function HallSketchAiModal({
                       height={HALL_WORLD.height}
                       preserveAspectRatio="xMidYMid meet"
                       opacity="0.9"
+                      clipPath={previewClipRect.hasCrop ? "url(#ai-bgClip)" : undefined}
                     />
                     {draftTables.map((t) => {
                       const flags = analysis.flagsById[t.draftId] || [];

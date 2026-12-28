@@ -7114,12 +7114,13 @@ function Seating({
         guests={guests}
         onAnalyzeSketch={onAnalyzeHallSketch}
         onUploadBackground={isOwner ? onUploadHallBackground : null}
-        onApply={async ({ plan, backgroundUrl, meta }) => {
+        onApply={async ({ plan, backgroundUrl, backgroundCrop, meta }) => {
           setTables(plan.nextTables);
           onUpdateHallLayout?.((prev) => ({
             ...prev,
             enabled: true,
             ...(backgroundUrl ? { backgroundUrl } : {}),
+            ...(backgroundUrl && backgroundCrop ? { backgroundCrop } : {}),
             ...(plan.nextDecor?.length ? { decor: plan.nextDecor } : {}),
             meta: {
               seededFrom: meta?.model ? `ai:${meta.model}` : "ai-sketch",

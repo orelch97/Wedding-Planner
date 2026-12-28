@@ -4,6 +4,7 @@ import {
   HALL_SKETCH_MODEL,
   analyzeDraftTables,
   boxToPx,
+  computeSmartBackgroundCrop,
   fitImageToHallWorld,
   planAiSketchApply,
   postProcessAiSketch,
@@ -109,6 +110,21 @@ check("postProcessAiSketch processes 36/36 iPlan tables accurately and maps bar 
   assert.equal(result.decor[0].kind, "bar");
 });
 
+check("postProcessAiSketch strips axis-aligned 90/180/270 decor rotation so vertical box_2d is never double-rotated", () => {
+  const result = postProcessAiSketch({
+    tables: [],
+    elements: [
+      { kind: "buffet", label: "עמדה", box_2d: [300, 100, 600, 140], rotation: 90 },
+      { kind: "stage", label: "במה", box_2d: [700, 400, 760, 520], rotation: 180 },
+      { kind: "chuppah", label: "חופה", box_2d: [100, 400, 180, 480], rotation: 45 },
+    ],
+    notes: [],
+  }, 813, 768);
+  assert.equal(result.decor[0].rot, 0);
+  assert.equal(result.decor[1].rot, 0);
+  assert.equal(result.decor[2].rot, 45);
+});
+
 check("postProcessAiSketch flags duplicates, gaps, overlaps, low confidence, and chair mismatch without overriding seats", () => {
   const parsed = {
     tables: [
@@ -201,6 +217,55 @@ check("analyzeDraftTables clears duplicate flag as soon as label is edited", () 
   ]);
   assert.equal(res.duplicates.length, 0);
   assert.equal(res.needsReviewIds.length, 0);
+});
+
+check("computeSmartBackgroundCrop and postProcessAiSketch suggest top crop only when outer toolbar margin exists", () => {
+  // Sketch with top iPlan toolbar margin (hallBox.y = 136, fit.y = 51 -> safeTopY = 130 -> 17%)
+  const withMargin = computeSmartBackgroundCrop({
+    hallBox: { x: 101, y: 136, w: 650, h: 498 },
+    fit: { x: 0, y: 51, w: 813, h: 666, scale: 0.997 },
+    tables: [{ x: 707, y: 180, boxPx: { y0: 162 } }],
+    decor: [],
+    world: HALL_WORLD,
+  });
+  assert.deepEqual(withMargin, { top: 17, right: 0, bottom: 0, left: 0 });
+
+  // Tightly cropped sketch (hallBox.y = 55, fit.y = 51 -> top === 0)
+  const tight = computeSmartBackgroundCrop({
+    hallBox: { x: 20, y: 55, w: 770, h: 650 },
+    fit: { x: 0, y: 51, w: 813, h: 666, scale: 1 },
+    tables: [{ x: 100, y: 100, boxPx: { y0: 82 } }],
+    decor: [],
+    world: HALL_WORLD,
+  });
+  assert.deepEqual(tight, { top: 0, right: 0, bottom: 0, left: 0 });
+
+  // postProcessAiSketch exposes suggestedCrop
+  const processed = postProcessAiSketch(
+    {
+      hall: { box_2d: [128, 125, 873, 923] },
+      tables: [
+        {
+          label: "1",
+          shape: "square",
+          finish: "linen",
+          rotation: 0,
+          seats: 12,
+          seatsSource: "text",
+          chairsCounted: 12,
+          confidence: "high",
+          box_2d: [167, 845, 222, 890],
+        },
+      ],
+      elements: [],
+    },
+    815,
+    668
+  );
+  assert.equal(processed.suggestedCrop.top, 17);
+  assert.equal(processed.suggestedCrop.left, 0);
+  assert.equal(processed.suggestedCrop.right, 0);
+  assert.equal(processed.suggestedCrop.bottom, 0);
 });
 
 console.log(`\nAI Hall Sketch checks: ${passed} passed, ${failed} failed\n`);

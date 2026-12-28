@@ -4,7 +4,10 @@ import {
   HALL_WORLD,
   IPLAN_SEED_TABLES,
   compareTablesByOrder,
+  computeBackgroundClipRect,
+  computeFallbackAutoCrop,
   getChairSlots,
+  normalizeBackgroundCrop,
   normalizeHallLayout,
   normalizeTableFinish,
   normalizeTableRotation,
@@ -173,6 +176,81 @@ check("compareTablesByOrder sorts numbered tables numerically ascending before n
     "שולחן אבירים",
     "שולחן VIP",
   ]);
+});
+
+check("normalizeBackgroundCrop, computeBackgroundClipRect, and computeFallbackAutoCrop behave deterministically", () => {
+  assert.equal(normalizeBackgroundCrop(null), null);
+  assert.equal(normalizeBackgroundCrop("bad"), null);
+  assert.equal(normalizeBackgroundCrop([1, 2]), null);
+  assert.deepEqual(normalizeBackgroundCrop({ top: 14.4, right: -5, bottom: 80, left: 40 }), {
+    top: 14,
+    right: 0,
+    bottom: 35,
+    left: 35,
+  });
+  // Verify sum cap left+right<=60 and top+bottom<=60
+  assert.deepEqual(normalizeBackgroundCrop({ top: 35, bottom: 35, left: 35, right: 35 }), {
+    top: 35,
+    right: 25,
+    bottom: 25,
+    left: 35,
+  });
+
+  const noCrop = computeBackgroundClipRect(null, HALL_WORLD);
+  assert.equal(noCrop.hasCrop, false);
+  assert.equal(noCrop.x, 0);
+  assert.equal(noCrop.y, 0);
+  assert.equal(noCrop.w, HALL_WORLD.width);
+  assert.equal(noCrop.h, HALL_WORLD.height);
+
+  const topCrop = computeBackgroundClipRect({ top: 17, right: 0, bottom: 0, left: 0 }, HALL_WORLD);
+  assert.equal(topCrop.hasCrop, true);
+  assert.equal(Math.round(topCrop.y), Math.round(0.17 * HALL_WORLD.height));
+  assert.equal(topCrop.w, HALL_WORLD.width);
+
+  // Fallback requires >=4 tables
+  assert.deepEqual(computeFallbackAutoCrop({ placedTables: [{ x: 100, y: 200 }] }), {
+    top: 0, right: 0, bottom: 0, left: 0,
+  });
+  // 4 tables starting at y=180 -> safeTopY = 180-26-26 = 128 -> ~17%
+  const fallback = computeFallbackAutoCrop({
+    placedTables: [
+      { x: 100, y: 180, shape: "square", rotation: 0 },
+      { x: 200, y: 180, shape: "square", rotation: 0 },
+      { x: 300, y: 180, shape: "square", rotation: 0 },
+      { x: 400, y: 180, shape: "square", rotation: 0 },
+    ],
+    world: HALL_WORLD,
+  });
+  assert.equal(fallback.top, 17);
+  assert.equal(fallback.left, 0);
+  assert.equal(fallback.right, 0);
+  assert.equal(fallback.bottom, 0);
+
+  // Tightly cropped top -> 0
+  assert.deepEqual(
+    computeFallbackAutoCrop({
+      placedTables: [
+        { x: 100, y: 80, shape: "square", rotation: 0 },
+        { x: 200, y: 80, shape: "square", rotation: 0 },
+        { x: 300, y: 80, shape: "square", rotation: 0 },
+        { x: 400, y: 80, shape: "square", rotation: 0 },
+      ],
+      world: HALL_WORLD,
+    }),
+    { top: 0, right: 0, bottom: 0, left: 0 }
+  );
+
+  // normalizeHallLayout preserves null vs explicit crop object
+  assert.equal(normalizeHallLayout({}).backgroundCrop, null);
+  assert.deepEqual(
+    normalizeHallLayout({ backgroundCrop: { top: 14, right: 0, bottom: 0, left: 0 } }).backgroundCrop,
+    { top: 14, right: 0, bottom: 0, left: 0 }
+  );
+  assert.deepEqual(
+    normalizeHallLayout({ backgroundCrop: { top: 0, right: 0, bottom: 0, left: 0 } }).backgroundCrop,
+    { top: 0, right: 0, bottom: 0, left: 0 }
+  );
 });
 
 console.log(`\nHall layout checks: ${passed} passed, ${failed} failed\n`);

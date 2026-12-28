@@ -99,6 +99,7 @@ const payload = {
       world: { width: 813, height: 768 },
       backgroundUrl: "https://example.test/hall.png",
       backgroundOpacity: 0.55,
+      backgroundCrop: { top: 14, right: 0, bottom: 0, left: 0 },
       decor: [{ id: "d1", kind: "bar", label: "בר", x: 412, y: 391, w: 88, h: 62, rot: 0 }],
       meta: { seededFrom: "iplan-sketch-284821", updatedAt: "2026-12-28T10:00:00.000Z" },
     },
@@ -143,7 +144,7 @@ const restored = await readWorkbookBackup({ arrayBuffer: async () => buffer });
 eq("Full payload passes restore validation", validateBackupPayload(restored), true);
 eq("Plain JSON round trip preserves all fields", JSON.parse(JSON.stringify(payload)), payload);
 eq("Alcohol settings and fractional values survive Excel", restored.settings.alcohol, payload.settings.alcohol);
-for (const invalid of [null, [], { guests: [null] }, { ...payload, version: 999 }, { ...payload, settings: { alcohol: { drinks: [null] } } }, { ...payload, settings: { hallLayout: { decor: [null] } } }]) {
+for (const invalid of [null, [], { guests: [null] }, { ...payload, version: 999 }, { ...payload, settings: { alcohol: { drinks: [null] } } }, { ...payload, settings: { hallLayout: { decor: [null] } } }, { ...payload, settings: { hallLayout: { backgroundCrop: "bad" } } }]) {
   eq("Malformed backup rejected before restore", validateBackupPayload(invalid), false);
 }
 const alcoholBuffer = await buildWorkbookBuffer({ alcohol: payload.settings.alcohol, backup: payload });

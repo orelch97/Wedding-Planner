@@ -14,6 +14,7 @@ import {
   HALL_WORLD,
   TABLE_SHAPES,
   compareTablesByOrder,
+  computeFallbackAutoCrop,
   normalizeTableFinish,
   normalizeTableRotation,
   normalizeTableShape,
@@ -244,6 +245,47 @@ export function analyzeDraftTables(tables = []) {
 }
 
 /**
+ * Suggests a safe top-only background crop (percentage) to hide outer app toolbars
+ * and zoom buttons without shifting table coordinates or clipping hall walls.
+ */
+export function computeSmartBackgroundCrop({
+  hallBox = null,
+  fit = null,
+  tables = [],
+  decor = [],
+  world = HALL_WORLD,
+} = {}) {
+  const safeHeight = world && Number.isFinite(world.height) && world.height > 0 ? world.height : HALL_WORLD.height;
+  let minContentTopY = Infinity;
+  for (const t of Array.isArray(tables) ? tables : []) {
+    if (!t) continue;
+    const topY = t.boxPx && Number.isFinite(t.boxPx.y0) ? t.boxPx.y0 : Number.isFinite(Number(t.y)) ? Number(t.y) - 26 : Infinity;
+    if (topY < minContentTopY) minContentTopY = topY;
+  }
+  for (const d of Array.isArray(decor) ? decor : []) {
+    if (!d || !Number.isFinite(Number(d.y))) continue;
+    const topY = Number(d.y) - Number(d.h || 40) / 2;
+    if (topY < minContentTopY) minContentTopY = topY;
+  }
+
+  if (hallBox && Number.isFinite(hallBox.y)) {
+    const safeTopY = Math.min(hallBox.y - 6, minContentTopY - 20);
+    const imageTopY = fit && Number.isFinite(fit.y) ? fit.y : 0;
+    if (safeTopY > imageTopY + 12) {
+      return {
+        top: clamp(Math.round((safeTopY / safeHeight) * 100), 0, 28),
+        right: 0,
+        bottom: 0,
+        left: 0,
+      };
+    }
+    return { top: 0, right: 0, bottom: 0, left: 0 };
+  }
+
+  return computeFallbackAutoCrop({ placedTables: tables, decor, world });
+}
+
+/**
  * Deterministic post-processing of raw Gemini JSON into HALL_WORLD draft tables & decor.
  */
 export function postProcessAiSketch(parsed, imgWidth, imgHeight) {
@@ -324,6 +366,10 @@ export function postProcessAiSketch(parsed, imgWidth, imgHeight) {
     const px = boxToPx(el?.box_2d, imgWidth, imgHeight);
     if (!px) continue;
     const label = String(el?.label ?? "").trim().slice(0, 40) || def.label;
+    const rawRot = normalizeTableRotation(el?.rotation);
+    // Gemini's box_2d is already axis-aligned to the rendered screen box,
+    // so applying 90/180/270 deg rotation again would swap width & height!
+    const rot = rawRot % 90 === 0 ? 0 : rawRot;
     decor.push({
       id: `ai-d${decorSeq++}`,
       kind: mappedKind,
@@ -332,7 +378,7 @@ export function postProcessAiSketch(parsed, imgWidth, imgHeight) {
       y: clamp(Math.round(fit.y + px.cy * fit.scale), 40, HALL_WORLD.height - 40),
       w: clamp(Math.round(px.w * fit.scale), 32, 280),
       h: clamp(Math.round(px.h * fit.scale), 24, 220),
-      rot: normalizeTableRotation(el?.rotation),
+      rot,
     });
   }
 
@@ -346,9 +392,18 @@ export function postProcessAiSketch(parsed, imgWidth, imgHeight) {
       }
     : null;
 
+  const suggestedCrop = computeSmartBackgroundCrop({
+    hallBox,
+    fit,
+    tables,
+    decor,
+    world: HALL_WORLD,
+  });
+
   return {
     fit,
     hallBox,
+    suggestedCrop,
     tables,
     decor,
     notes: Array.isArray(safeParsed.notes)

@@ -365,6 +365,7 @@ export function validateBackupPayload(data) {
       const hl = settings.hallLayout;
       if (!record(hl)) return false;
       if (hl.backgroundUrl != null && typeof hl.backgroundUrl !== "string") return false;
+      if (hl.backgroundCrop != null && !record(hl.backgroundCrop)) return false;
       if (hl.decor != null && (!Array.isArray(hl.decor) || !hl.decor.every(record))) return false;
     }
     for (const key of ["partnerA", "partnerB", "countdownBackgroundUrl", "weddingDate"]) {

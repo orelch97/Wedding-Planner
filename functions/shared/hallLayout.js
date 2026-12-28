@@ -127,6 +127,78 @@ export function normalizeDecorItem(item, fallbackId = "d1") {
   };
 }
 
+export function normalizeBackgroundCrop(raw) {
+  if (raw == null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const parseEdge = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? clampNum(Math.round(n), 0, 35) : 0;
+  };
+  let top = parseEdge(raw.top);
+  let right = parseEdge(raw.right);
+  let bottom = parseEdge(raw.bottom);
+  let left = parseEdge(raw.left);
+  if (left + right > 60) {
+    right = Math.max(0, 60 - left);
+  }
+  if (top + bottom > 60) {
+    bottom = Math.max(0, 60 - top);
+  }
+  return { top, right, bottom, left };
+}
+
+export function computeBackgroundClipRect(crop, world = HALL_WORLD) {
+  const safeWorld = world && Number.isFinite(world.width) && Number.isFinite(world.height) ? world : HALL_WORLD;
+  const norm = normalizeBackgroundCrop(crop);
+  const leftPct = norm?.left || 0;
+  const rightPct = norm?.right || 0;
+  const topPct = norm?.top || 0;
+  const bottomPct = norm?.bottom || 0;
+  const x = (leftPct / 100) * safeWorld.width;
+  const y = (topPct / 100) * safeWorld.height;
+  const w = Math.max(80, safeWorld.width * (1 - (leftPct + rightPct) / 100));
+  const h = Math.max(80, safeWorld.height * (1 - (topPct + bottomPct) / 100));
+  return {
+    x,
+    y,
+    w,
+    h,
+    hasCrop: topPct > 0 || rightPct > 0 || bottomPct > 0 || leftPct > 0,
+  };
+}
+
+export function computeFallbackAutoCrop({ placedTables = [], decor = [], world = HALL_WORLD } = {}) {
+  const tables = Array.isArray(placedTables)
+    ? placedTables.filter((t) => t && t.x != null && t.y != null && Number.isFinite(Number(t.y)))
+    : [];
+  if (tables.length < 4) return { top: 0, right: 0, bottom: 0, left: 0 };
+
+  let minTableTopY = Infinity;
+  for (const t of tables) {
+    const isVertKnight = t.shape === "knight" && normalizeTableRotation(t.rotation) % 180 === 90;
+    const topY = Number(t.y) - (isVertKnight ? 50 : 26);
+    if (topY < minTableTopY) minTableTopY = topY;
+  }
+  let minDecorTopY = Infinity;
+  for (const d of Array.isArray(decor) ? decor : []) {
+    if (!d || !Number.isFinite(Number(d.y))) continue;
+    const topY = Number(d.y) - Number(d.h || 40) / 2;
+    if (topY < minDecorTopY) minDecorTopY = topY;
+  }
+
+  const minContentTopY = Math.min(minTableTopY, minDecorTopY);
+  const safeTopY = minContentTopY - 26;
+  if (!Number.isFinite(safeTopY) || safeTopY < 54) {
+    return { top: 0, right: 0, bottom: 0, left: 0 };
+  }
+  const safeHeight = world && Number.isFinite(world.height) && world.height > 0 ? world.height : HALL_WORLD.height;
+  return {
+    top: clampNum(Math.round((safeTopY / safeHeight) * 100), 0, 28),
+    right: 0,
+    bottom: 0,
+    left: 0,
+  };
+}
+
 export function normalizeHallLayout(raw) {
   const obj = raw && typeof raw === "object" && !Array.isArray(raw) ? raw : {};
   const world = obj.world && typeof obj.world === "object" ? obj.world : {};
@@ -143,6 +215,7 @@ export function normalizeHallLayout(raw) {
     world: { width, height },
     backgroundUrl: typeof obj.backgroundUrl === "string" ? obj.backgroundUrl : "",
     backgroundOpacity,
+    backgroundCrop: normalizeBackgroundCrop(obj.backgroundCrop),
     decor,
     meta: {
       seededFrom: typeof meta.seededFrom === "string" ? meta.seededFrom : "",

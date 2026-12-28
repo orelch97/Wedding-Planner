@@ -293,7 +293,6 @@ export function appTourSteps({
   currentScreen = "overview",
   isMobile = false,
   hasVendors = true,
-  hasUnassignedGuests = false,
   canTransferBudget = true,
 } = {}) {
   const viewer = !canEdit;
@@ -328,7 +327,6 @@ export function appTourSteps({
     seating: [
       { target: '[data-tour="seating-rsvp-rule"]', title: "רק מי שאישרו הגעה", body: "רק אורחים שאישרו הגעה מופיעים בבורר. ממתינים, מתלבטים ומי שסירבו לא יופיעו." },
       ...(!viewer ? [{ target: '[data-tour="seating-add-table"]', title: "יצירת שולחן", body: "הזינו שם ובחרו רגיל ל-12 או אבירים ל-24. לחצו “שולחן” להוספה." }] : []),
-      ...(hasUnassignedGuests ? [{ target: '[data-tour="seating-unassigned"]', title: "מוזמנים ללא שיבוץ", body: "כאן מופיעים מאושרים שטרם שובצו. הרשימה והמספר מתעדכנים לאחר שיבוץ." }] : []),
       { target: '[data-tour="seating-table-cards"]', title: "תפוסה, קיבולת ושיבוץ", body: viewer ? "בכל כרטיס רואים סוג שולחן, תפוסה, מקומות פנויים והאורחים שבו." : "לחצו “שבץ מוזמן” כדי לחפש ולסנן מאושרים לפי מקומות פנויים. אפשר להסיר מוזמן או למחוק שולחן." },
     ],
     vendors: [

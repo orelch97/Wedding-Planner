@@ -6665,27 +6665,6 @@ function Seating({
         <span>אפשר לשבץ רק מוזמנים בסטטוס “אישרו הגעה”. ממתינים, מתלבטים ומי שלא מגיעים לא יופיעו בבורר.</span>
       </div>
 
-      {unassigned.length > 0 && (
-        <div data-tour="seating-unassigned" className="mb-5 rounded-2xl bg-amber-50/70 p-3 text-sm ring-1 ring-amber-200/70">
-          <span className="font-semibold text-amber-700">
-            <AlertCircle size={14} className="ml-1 inline" />
-            {/*  רשומה אחת יכולה להחזיק כמה מקומות, ולכן מציגים את שני המספרים —
-                כמו בכרטיס “מאשרים שלא שובצו” במסך המוזמנים.  */}
-            {unassigned.length === 1 ? "רשומה אחת שאישרה הגעה ממתינה" : `${unassigned.length} רשומות שאישרו הגעה ממתינות`} לשיבוץ
-            ({totalUnassignedSeats === 1 ? "מקום אחד" : `${totalUnassignedSeats} מקומות`}):
-          </span>{" "}
-          {/*  רשימת השמות עלולה להיות ארוכה מאוד (מאות מוזמנים). בנייד היא
-              נחתכת לשתי שורות כדי שהשולחנות עצמם יישארו מעל קו הקיפול.  */}
-          <span className="line-clamp-2 text-amber-600 sm:line-clamp-none sm:inline">
-            {unassigned
-              .slice(0, 12)
-              .map((g) => g.name)
-              .join(", ")}
-            {unassigned.length > 12 && ` ועוד ${unassigned.length - 12}...`}
-          </span>
-        </div>
-      )}
-
       {canUseHallMap && canEdit && (isAdmin || isOwner) && !hasPlacedMapTables && (
         <div
           data-testid="cards-iplan-seed-banner"

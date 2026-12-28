@@ -149,6 +149,7 @@ import {
   restoreVendorFile,
   vendorFileUrl,
   uploadCountdownBackground,
+  uploadHallSketchBackground,
   deleteWedding,
   ensureMyWedding,
   migrateVendorIds,
@@ -165,6 +166,8 @@ import { IplanSyncModal, ActivityBell } from "./components/IplanSyncModal.jsx";
 import { IplanSeatingPushModal } from "./components/IplanSeatingPushModal.jsx";
 import { IplanSeatingAuditModal } from "./components/IplanSeatingAuditModal.jsx";
 import SeatingMoveMenu from "./components/SeatingMoveMenu.jsx";
+import HallMap from "./components/HallMap.jsx";
+import { compareTablesByOrder, normalizeHallLayout } from "./lib/hallLayout.js";
 import { pushSeatingViaExtension, verifySeatingViaExtension } from "./lib/iplanSeatingBridge.js";
 import { computeSeatingSignature, extractTableNumber } from "./lib/iplanSeatingPush.js";
 import { buildIplanManagedRsvpMap, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
@@ -6056,9 +6059,17 @@ function Seating({
   onVerifySeatingNow = null,
   onSeatingPushSuccess = null,
   onSeatingAuditCaptured = null,
+  hallLayout = null,
+  onUpdateHallLayout = null,
+  onUploadHallBackground = null,
+  isAdmin = false,
+  isOwner = false,
 }) {
   const canEdit = useCanEdit();
   const categories = useContext(CategoriesContext);
+  const canUseHallMap = Boolean(hallLayout?.enabled || isAdmin);
+  const [seatingView, setSeatingView] = useState("cards");
+  const effectiveView = canUseHallMap ? seatingView : "cards";
   const [newTable, setNewTable] = useState({ name: "", subtitle: "", type: "standard" });
   const [search, setSearch] = useState("");
   const [catFilter, setCatFilter] = useState("all");
@@ -6079,6 +6090,10 @@ function Seating({
 
   const assignedIds = useMemo(
     () => new Set(tables.flatMap((t) => t.guestIds)),
+    [tables]
+  );
+  const sortedTables = useMemo(
+    () => [...tables].sort(compareTablesByOrder),
     [tables]
   );
   const unassigned = useMemo(
@@ -6287,7 +6302,7 @@ function Seating({
         title="סידור הושבה"
         subtitle="שולחן רגיל (12) או שולחן אבירים (24) · משבצים רק מי שאישרו הגעה"
         action={
-          canEdit ? (
+          canEdit && effectiveView === "cards" ? (
           <form
             data-tour="seating-add-table"
             onSubmit={addTable}
@@ -6326,6 +6341,48 @@ function Seating({
           ) : null
         }
       />
+
+      {canUseHallMap && (
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div
+            role="tablist"
+            aria-label="תצוגת סידור ההושבה"
+            className="inline-flex w-full rounded-xl bg-linen-100 p-1 ring-1 ring-linen-200 sm:w-auto"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveView === "cards"}
+              onClick={() => setSeatingView("cards")}
+              className={`min-h-10 flex-1 rounded-lg px-4 text-xs font-bold transition sm:min-h-8 sm:flex-none ${
+                effectiveView === "cards"
+                  ? "bg-white text-slate-900 shadow-xs ring-1 ring-linen-300"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              כרטיסים
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={effectiveView === "map"}
+              onClick={() => setSeatingView("map")}
+              className={`min-h-10 flex-1 rounded-lg px-4 text-xs font-bold transition sm:min-h-8 sm:flex-none ${
+                effectiveView === "map"
+                  ? "bg-white text-slate-900 shadow-xs ring-1 ring-linen-300"
+                  : "text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              מפת אולם
+            </button>
+          </div>
+          {isAdmin && !hallLayout?.enabled && effectiveView === "cards" && (
+            <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+              תצוגת מפת האולם זמינה כרגע לאדמין בלבד
+            </span>
+          )}
+        </div>
+      )}
 
       {canPushIplanSeating && (() => {
         const audit = seatingParityView?.audit || null;
@@ -6508,6 +6565,34 @@ function Seating({
         ))}
       </div>
 
+      {effectiveView === "map" ? (
+        <HallMap
+          guests={guests}
+          tables={tables}
+          setTables={setTables}
+          categories={categories}
+          canEdit={canEdit}
+          isAdmin={isAdmin}
+          isOwner={isOwner}
+          hallLayout={hallLayout}
+          onUpdateHallLayout={onUpdateHallLayout}
+          onUploadBackground={onUploadHallBackground}
+          assign={assign}
+          unassign={unassign}
+          moveGuest={moveGuest}
+          seatsUsed={seatsUsed}
+          guestSeats={guestSeats}
+          tableCapacity={tableCapacity}
+          seatingParityView={seatingParityView}
+          onOpenAuditForTable={(tableNum) => {
+            setIplanAuditTableNum(tableNum);
+            setIplanAuditOpen(true);
+          }}
+          notify={notify}
+          confirmDialog={confirmDialog}
+        />
+      ) : (
+      <>
       <div
         role="note"
         data-testid="seating-rsvp-rule"
@@ -6540,7 +6625,7 @@ function Seating({
       )}
 
       <div data-tour="seating-table-cards" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {tables.map((t) => {
+        {sortedTables.map((t) => {
           const cap = tableCapacity(t.type);
           const used = seatsUsed(t);
           const left = cap - used;
@@ -6765,7 +6850,7 @@ function Seating({
                             guestName={g.name}
                             requiredSeats={guestSeats(g)}
                             currentTableId={t.id}
-                            tables={tables}
+                            tables={sortedTables}
                             tableCapacity={tableCapacity}
                             seatsUsed={seatsUsed}
                             onSelect={(targetTableId) => moveGuest(t.id, targetTableId, id)}
@@ -6901,6 +6986,8 @@ function Seating({
           </div>
         </div>,
         document.body
+      )}
+      </>
       )}
       <IplanSeatingPushModal
         open={iplanPushOpen}
@@ -11489,6 +11576,21 @@ function WeddingApp({
   const guestFieldsSyncedRef = useRef(null);
   //  Saves run one after another: an older save finishing late must never overwrite a newer field list.
   const guestFieldsSaveChainRef = useRef(Promise.resolve());
+
+  const [storedHallLayout, setStoredHallLayout] = usePersistentState("hallLayout", null);
+  const hallLayout = useMemo(() => normalizeHallLayout(storedHallLayout), [storedHallLayout]);
+  const hallLayoutSyncedRef = useRef(null);
+  const hallLayoutSaveChainRef = useRef(Promise.resolve());
+  const updateHallLayout = useCallback(
+    (updater) => {
+      setStoredHallLayout((prev) => {
+        const current = normalizeHallLayout(prev);
+        const next = typeof updater === "function" ? updater(current) : updater;
+        return normalizeHallLayout(next);
+      });
+    },
+    [setStoredHallLayout]
+  );
   //  שמות בני הזוג. במצב ענן הם חיים על רשומת החתונה עצמה, ולכן הם מסתנכרנים
   //  בין מכשירים ונראים גם למי שהחתונה שותפה איתו. במצב localStorage בלבד אין
   //  רשומת חתונה, ולכן נשמרת ברירת המחדל ההיסטורית של הדמו.
@@ -12499,6 +12601,13 @@ function WeddingApp({
               );
             }
           }
+          if (s.hallLayout) {
+            const remoteHall = normalizeHallLayout(s.hallLayout);
+            hallLayoutSyncedRef.current = JSON.stringify(remoteHall);
+            setStoredHallLayout(remoteHall);
+          } else {
+            hallLayoutSyncedRef.current = JSON.stringify(normalizeHallLayout(null));
+          }
         }
         prevIdsRef.current = {
           guests: new Set(data.guests.map((g) => g.id)),
@@ -12871,6 +12980,26 @@ function WeddingApp({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [guestFields, syncRetry]);
 
+  // Hall layout (feature flag + decor + background URL) synced under `settings/guests`.
+  useEffect(() => {
+    if (!cloudEnabled || !canEdit || !mayGuests || !settingsReadyRef.current) return;
+    const json = JSON.stringify(hallLayout);
+    if (json === hallLayoutSyncedRef.current) return;
+    const timer = setTimeout(() => {
+      hallLayoutSaveChainRef.current = hallLayoutSaveChainRef.current.then(async () => {
+        try {
+          await saveWeddingSettings(weddingId, { hallLayout });
+          hallLayoutSyncedRef.current = json;
+        } catch (err) {
+          console.error("Cloud sync failed (hallLayout):", err);
+          scheduleSyncRetry();
+        }
+      });
+    }, 800);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hallLayout, syncRetry]);
+
   // Show a subtle "saved" indicator whenever data changes.
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -12982,6 +13111,7 @@ function WeddingApp({
         checklistOptions,
         alcohol,
         guestFields,
+        hallLayout,
         financeLabels,
         categories,
         countdownBackgroundUrl,
@@ -13199,6 +13329,8 @@ function WeddingApp({
         setAlcohol(normalizeAlcohol(s.alcohol));
       if (s.guestFields && typeof s.guestFields === "object")
         setStoredGuestFields(normalizeGuestFields(s.guestFields));
+      if (s.hallLayout && typeof s.hallLayout === "object")
+        setStoredHallLayout(normalizeHallLayout(s.hallLayout));
       if (typeof s.countdownBackgroundUrl === "string")
         setCountdownBackgroundUrl(s.countdownBackgroundUrl);
       if (s.financeLabels && typeof s.financeLabels === "object")
@@ -13790,6 +13922,15 @@ function WeddingApp({
                 onVerifySeatingNow={() => runSeatingAuditOnly("verify")}
                 onSeatingPushSuccess={handleManualSeatingPushSuccess}
                 onSeatingAuditCaptured={handleSeatingAuditCaptured}
+                hallLayout={hallLayout}
+                onUpdateHallLayout={updateHallLayout}
+                onUploadHallBackground={
+                  cloudEnabled && weddingId && isOwner
+                    ? (file) => uploadHallSketchBackground(weddingId, file)
+                    : null
+                }
+                isAdmin={adminAllowed || !isCloudConfigured}
+                isOwner={isOwner}
               />
             </CategoriesContext.Provider>
           )}

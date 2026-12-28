@@ -51,8 +51,8 @@ const guests = Array.from({ length: 400 }, (_, i) => ({
   mention: "שורה\nשנייה\tעם טאב",
 }));
 const tables = [
-  { id: 1, name: "שולחן ראשי", subtitle: "משפחה קרובה", type: "knight", guestIds: [1, 2, 3] },
-  { id: 2, name: "שולחן 2", subtitle: "", type: "standard", guestIds: [] },
+  { id: 1, name: "שולחן ראשי", subtitle: "משפחה קרובה", type: "knight", guestIds: [1, 2, 3], x: 315, y: 387, rotation: 90, shape: "knight", finish: "wood" },
+  { id: 2, name: "שולחן 2", subtitle: "", type: "standard", guestIds: [], x: 560, y: 545, rotation: 0, shape: "rect", finish: "linen" },
 ];
 const vendors = [
   {
@@ -94,6 +94,14 @@ const payload = {
     partnerB: "יואב",
     weddingDate: "2027-05-20",
     countdownBackgroundUrl: "https://example.test/countdown.jpg",
+    hallLayout: {
+      enabled: true,
+      world: { width: 813, height: 768 },
+      backgroundUrl: "https://example.test/hall.png",
+      backgroundOpacity: 0.55,
+      decor: [{ id: "d1", kind: "bar", label: "בר", x: 412, y: 391, w: 88, h: 62, rot: 0 }],
+      meta: { seededFrom: "iplan-sketch-284821", updatedAt: "2026-12-28T10:00:00.000Z" },
+    },
   },
 };
 
@@ -135,7 +143,7 @@ const restored = await readWorkbookBackup({ arrayBuffer: async () => buffer });
 eq("Full payload passes restore validation", validateBackupPayload(restored), true);
 eq("Plain JSON round trip preserves all fields", JSON.parse(JSON.stringify(payload)), payload);
 eq("Alcohol settings and fractional values survive Excel", restored.settings.alcohol, payload.settings.alcohol);
-for (const invalid of [null, [], { guests: [null] }, { ...payload, version: 999 }, { ...payload, settings: { alcohol: { drinks: [null] } } }]) {
+for (const invalid of [null, [], { guests: [null] }, { ...payload, version: 999 }, { ...payload, settings: { alcohol: { drinks: [null] } } }, { ...payload, settings: { hallLayout: { decor: [null] } } }]) {
   eq("Malformed backup rejected before restore", validateBackupPayload(invalid), false);
 }
 const alcoholBuffer = await buildWorkbookBuffer({ alcohol: payload.settings.alcohol, backup: payload });

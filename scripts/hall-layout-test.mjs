@@ -1,0 +1,179 @@
+import assert from "node:assert/strict";
+import { ENTITIES } from "../src/lib/entityMap.js";
+import {
+  HALL_WORLD,
+  IPLAN_SEED_TABLES,
+  compareTablesByOrder,
+  getChairSlots,
+  normalizeHallLayout,
+  normalizeTableFinish,
+  normalizeTableRotation,
+  normalizeTableShape,
+  planIplanHallSeed,
+} from "../src/lib/hallLayout.js";
+
+let passed = 0;
+let failed = 0;
+
+function check(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log(`  ✓ ${name}`);
+  } catch (err) {
+    failed++;
+    console.error(`  ✗ ${name}\n    ${err.message}`);
+  }
+}
+
+console.log("\nHall Layout & Table Geometry Tests\n");
+
+check("IPLAN_SEED_TABLES contains all 36 unique tables numbered 5-40", () => {
+  assert.equal(IPLAN_SEED_TABLES.length, 36);
+  const nums = IPLAN_SEED_TABLES.map((t) => t.num).sort((a, b) => a - b);
+  for (let n = 5; n <= 40; n++) {
+    assert.ok(nums.includes(n), `missing table ${n}`);
+  }
+  const knights = IPLAN_SEED_TABLES.filter((t) => t.shape === "knight").map((t) => t.num).sort((a, b) => a - b);
+  assert.deepEqual(knights, [35, 36]);
+});
+
+check("normalizeTableShape enforces invariant shape === 'knight' <=> type === 'knight'", () => {
+  assert.equal(normalizeTableShape("round", "knight"), "knight");
+  assert.equal(normalizeTableShape("knight", "standard"), "knight");
+  assert.equal(normalizeTableShape("rect", "standard"), "rect");
+  assert.equal(normalizeTableShape("unknown", "standard"), "square");
+  assert.equal(normalizeTableFinish("wood"), "wood");
+  assert.equal(normalizeTableFinish("other"), "linen");
+  assert.equal(normalizeTableRotation(450), 90);
+  assert.equal(normalizeTableRotation(-90), 270);
+  assert.equal(normalizeTableRotation("bad"), 0);
+});
+
+check("normalizeHallLayout applies safe defaults and clamps opacity/world bounds", () => {
+  const def = normalizeHallLayout(null);
+  assert.equal(def.enabled, false);
+  assert.deepEqual(def.world, HALL_WORLD);
+  assert.equal(def.backgroundOpacity, 0.55);
+  assert.deepEqual(def.decor, []);
+
+  const custom = normalizeHallLayout({
+    enabled: true,
+    backgroundOpacity: 5,
+    backgroundUrl: "https://example.com/sketch.png",
+    decor: [{ id: "d1", kind: "bar", label: "בר", x: 400, y: 380, w: 90, h: 60, rot: 90 }],
+  });
+  assert.equal(custom.enabled, true);
+  assert.equal(custom.backgroundOpacity, 1);
+  assert.equal(custom.decor.length, 1);
+  assert.equal(custom.decor[0].rot, 90);
+});
+
+check("getChairSlots generates exact seat counts for all 4 shapes", () => {
+  assert.equal(getChairSlots("round", 12).length, 12);
+  assert.equal(getChairSlots("square", 12).length, 12);
+  assert.equal(getChairSlots("rect", 12).length, 12);
+  assert.equal(getChairSlots("knight", 24).length, 24);
+});
+
+check("ENTITIES.tables roundtrips all 5 new hall map fields and keeps knight/type consistent", () => {
+  const doc = ENTITIES.tables.toDoc({
+    id: 5,
+    name: "שולחן 5",
+    subtitle: "חברים",
+    type: "standard",
+    guestIds: [1, 2],
+    x: 560.4,
+    y: 545.6,
+    rotation: 45,
+    shape: "rect",
+    finish: "wood",
+  });
+  assert.equal(doc.x, 560);
+  assert.equal(doc.y, 546);
+  assert.equal(doc.rotation, 45);
+  assert.equal(doc.shape, "rect");
+  assert.equal(doc.finish, "wood");
+  assert.deepEqual(ENTITIES.tables.fromDoc(doc), doc);
+
+  // Legacy table without map fields stays backward-compatible
+  const legacy = ENTITIES.tables.fromDoc({ id: 1, name: "שולחן 1", type: "standard", guestIds: [] });
+  assert.equal(legacy.x, null);
+  assert.equal(legacy.y, null);
+  assert.equal(legacy.rotation, 0);
+  assert.equal(legacy.shape, "square");
+  assert.equal(legacy.finish, "linen");
+
+  // Knight shape promotes type to knight
+  const promoted = ENTITIES.tables.toDoc({ id: 35, name: "35", type: "standard", shape: "knight", guestIds: [] });
+  assert.equal(promoted.type, "knight");
+  assert.equal(promoted.shape, "knight");
+});
+
+check("planIplanHallSeed is idempotent, matches flexibly, preserves guestIds/subtitle, and protects occupied knight tables", () => {
+  const guests = [
+    { id: 1, name: "אורח 1", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    { id: 2, name: "אורח 2", seats: 14, rsvp: "confirmed", attendingCount: 14 },
+  ];
+  const existingTables = [
+    { id: 100, name: "5", subtitle: "שולחן משפחה", type: "standard", guestIds: [1] },
+    { id: 101, name: "שולחן 12", subtitle: "אבירים זמני", type: "knight", guestIds: [2] }, // >12 seats -> must NOT shrink!
+  ];
+
+  const plan = planIplanHallSeed({ tables: existingTables, guests });
+  assert.equal(plan.updatedCount, 2);
+  assert.equal(plan.createdCount, 34);
+  assert.equal(plan.preservedGuestsCount, 2);
+  assert.equal(plan.nextTables.length, 36);
+  assert.equal(plan.warnings.length, 1);
+
+  const t5 = plan.nextTables.find((t) => t.id === 100);
+  assert.equal(t5.name, "5");
+  assert.equal(t5.subtitle, "שולחן משפחה");
+  assert.deepEqual(t5.guestIds, [1]);
+  assert.equal(t5.shape, "rect");
+  assert.equal(t5.finish, "wood");
+  assert.equal(t5.x, 560);
+  assert.equal(t5.y, 545);
+
+  const t12 = plan.nextTables.find((t) => t.id === 101);
+  assert.equal(t12.type, "knight");
+  assert.equal(t12.shape, "knight");
+  assert.deepEqual(t12.guestIds, [2]);
+
+  // Running again is idempotent (0 created, 36 updated)
+  const second = planIplanHallSeed({ tables: plan.nextTables, guests });
+  assert.equal(second.createdCount, 0);
+  assert.equal(second.updatedCount, 36);
+  assert.equal(second.nextTables.length, 36);
+
+  // Tables returned by planIplanHallSeed are strictly sorted 5..40
+  const nums = plan.nextTables.map((t) => Number(String(t.name).match(/\d+/)?.[0]));
+  assert.deepEqual(
+    nums,
+    Array.from({ length: 36 }, (_, i) => i + 5)
+  );
+});
+
+check("compareTablesByOrder sorts numbered tables numerically ascending before named tables", () => {
+  const input = [
+    { id: 1, name: "שולחן 19" },
+    { id: 2, name: "שולחן אבירים" },
+    { id: 3, name: "שולחן 5" },
+    { id: 4, name: "שולחן 10" },
+    { id: 5, name: "שולחן VIP" },
+    { id: 6, name: "שולחן 6" },
+  ];
+  const sorted = [...input].sort(compareTablesByOrder).map((t) => t.name);
+  assert.deepEqual(sorted, [
+    "שולחן 5",
+    "שולחן 6",
+    "שולחן 10",
+    "שולחן 19",
+    "שולחן אבירים",
+    "שולחן VIP",
+  ]);
+});
+
+console.log(`\nHall layout checks: ${passed} passed, ${failed} failed\n`);
+process.exit(failed ? 1 : 0);

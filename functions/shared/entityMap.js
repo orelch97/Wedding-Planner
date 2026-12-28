@@ -72,20 +72,60 @@ export const ENTITIES = {
   },
   tables: {
     col: "tables",
-    toDoc: (t) => ({
-      id: Number(t.id),
-      name: String(t.name ?? ""),
-      subtitle: String(t.subtitle ?? ""),
-      type: t.type ?? "standard",
-      guestIds: Array.isArray(t.guestIds) ? t.guestIds.map(Number) : [],
-    }),
-    fromDoc: (r) => ({
-      id: Number(r.id),
-      name: r.name ?? "",
-      subtitle: String(r.subtitle ?? ""),
-      type: r.type ?? "standard",
-      guestIds: Array.isArray(r.guestIds) ? r.guestIds.map(Number) : [],
-    }),
+    toDoc: (t) => {
+      const isKnight = t.type === "knight" || t.shape === "knight";
+      const type = isKnight ? "knight" : "standard";
+      const shape = isKnight
+        ? "knight"
+        : ["round", "square", "rect"].includes(t.shape)
+        ? t.shape
+        : "square";
+      const rotation = Number.isFinite(Number(t.rotation))
+        ? ((Math.round(Number(t.rotation)) % 360) + 360) % 360
+        : 0;
+      const x = t.x != null && Number.isFinite(Number(t.x)) ? Math.round(Number(t.x)) : null;
+      const y = t.y != null && Number.isFinite(Number(t.y)) ? Math.round(Number(t.y)) : null;
+      const finish = t.finish === "wood" ? "wood" : "linen";
+      return {
+        id: Number(t.id),
+        name: String(t.name ?? ""),
+        subtitle: String(t.subtitle ?? ""),
+        type,
+        guestIds: Array.isArray(t.guestIds) ? t.guestIds.map(Number) : [],
+        x,
+        y,
+        rotation,
+        shape,
+        finish,
+      };
+    },
+    fromDoc: (r) => {
+      const isKnight = r.type === "knight" || r.shape === "knight";
+      const type = isKnight ? "knight" : "standard";
+      const shape = isKnight
+        ? "knight"
+        : ["round", "square", "rect"].includes(r.shape)
+        ? r.shape
+        : "square";
+      const rotation = Number.isFinite(Number(r.rotation))
+        ? ((Math.round(Number(r.rotation)) % 360) + 360) % 360
+        : 0;
+      const x = r.x != null && Number.isFinite(Number(r.x)) ? Math.round(Number(r.x)) : null;
+      const y = r.y != null && Number.isFinite(Number(r.y)) ? Math.round(Number(r.y)) : null;
+      const finish = r.finish === "wood" ? "wood" : "linen";
+      return {
+        id: Number(r.id),
+        name: r.name ?? "",
+        subtitle: String(r.subtitle ?? ""),
+        type,
+        guestIds: Array.isArray(r.guestIds) ? r.guestIds.map(Number) : [],
+        x,
+        y,
+        rotation,
+        shape,
+        finish,
+      };
+    },
   },
   vendors: {
     col: "vendors",

@@ -63,6 +63,25 @@ service firebase.storage {
                    && request.resource.contentType.matches('image/.*');
     }
 
+    match /{env}/weddings/{weddingId}/hall-sketch-background {
+      function memberOf() {
+        return request.auth != null
+               && request.auth.token['p_' + env] is map
+               && weddingId in request.auth.token['p_' + env];
+      }
+
+      function ownerOf() {
+        return request.auth != null
+               && request.auth.token['p_' + env] is map
+               && request.auth.token['p_' + env][weddingId] == 'owner';
+      }
+
+      allow read: if memberOf();
+      allow write: if ownerOf()
+                   && request.resource.size < 8 * 1024 * 1024
+                   && request.resource.contentType.matches('image/.*');
+    }
+
     //  כל נתיב אחר — חסום.
     match /{allPaths=**} {
       allow read, write: if false;

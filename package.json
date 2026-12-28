@@ -23,6 +23,7 @@
     "test:backup": "node scripts/backup-test.mjs",
     "test:import": "node scripts/import-test.mjs",
     "test:iplan": "node scripts/iplan-test.mjs",
+    "test:hall": "node scripts/hall-layout-test.mjs",
     "test:iplan-seating": "node scripts/iplan-seating-push-test.mjs",
     "test:realtime": "node scripts/realtime-merge-test.mjs",
     "test:fields": "node scripts/guest-fields-test.mjs",

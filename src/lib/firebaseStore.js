@@ -212,7 +212,7 @@ export async function saveWeddingSettings(weddingId, settings) {
       ["budgetGoal", "financeLabels"].filter((key) => key in patch).map((key) => [key, patch[key]])
     ),
     guests: Object.fromEntries(
-      ["categories", "alcohol", "guestFields"].filter((key) => key in patch).map((key) => [key, patch[key]])
+      ["categories", "alcohol", "guestFields", "hallLayout"].filter((key) => key in patch).map((key) => [key, patch[key]])
     ),
     checklist: Object.fromEntries(
       ["checklistOptions"].filter((key) => key in patch).map((key) => [key, patch[key]])
@@ -245,6 +245,18 @@ export async function uploadCountdownBackground(weddingId, file) {
   const url = await getDownloadURL(ref(storage, path));
   await saveWeddingSettings(weddingId, { countdownBackgroundUrl: url });
   return url;
+}
+
+export async function uploadHallSketchBackground(weddingId, file) {
+  requireWeddingId(weddingId);
+  requireAuth();
+  if (!file?.type?.startsWith("image/")) throw new Error("image_required");
+  if (file.size > 8 * 1024 * 1024) throw new Error("file_too_large");
+
+  await syncStorageClaims();
+  const path = `${FIREBASE_ENV}/weddings/${weddingId}/hall-sketch-background`;
+  await uploadBytes(ref(storage, path), file, { contentType: file.type });
+  return getDownloadURL(ref(storage, path));
 }
 
 /**

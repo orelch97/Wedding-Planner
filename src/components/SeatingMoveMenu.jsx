@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Armchair, ArrowLeftRight, Crown, X } from "lucide-react";
+import { compareTablesByOrder } from "../lib/hallLayout.js";
 
 const POPOVER_WIDTH = 288;
 const VIEWPORT_MARGIN = 12;
@@ -55,6 +56,7 @@ export default function SeatingMoveMenu({
     () =>
       tables
         .filter((other) => other.id !== currentTableId)
+        .sort(compareTablesByOrder)
         .map((other) => {
           const room = tableCapacity(other.type) - seatsUsed(other);
           return {

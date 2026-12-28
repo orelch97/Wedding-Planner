@@ -361,6 +361,12 @@ export function validateBackupPayload(data) {
     if (settings.financeLabels != null && (!record(settings.financeLabels) || !Object.values(settings.financeLabels).every((value) => typeof value === "string"))) return false;
     if (settings.alcohol != null && (!record(settings.alcohol) || !Array.isArray(settings.alcohol.drinks) || !settings.alcohol.drinks.every(record))) return false;
     if (settings.guestFields != null && (!record(settings.guestFields) || !Array.isArray(settings.guestFields.fields) || !settings.guestFields.fields.every(record))) return false;
+    if (settings.hallLayout != null) {
+      const hl = settings.hallLayout;
+      if (!record(hl)) return false;
+      if (hl.backgroundUrl != null && typeof hl.backgroundUrl !== "string") return false;
+      if (hl.decor != null && (!Array.isArray(hl.decor) || !hl.decor.every(record))) return false;
+    }
     for (const key of ["partnerA", "partnerB", "countdownBackgroundUrl", "weddingDate"]) {
       if (settings[key] != null && typeof settings[key] !== "string") return false;
     }

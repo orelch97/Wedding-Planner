@@ -1,0 +1,2545 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  AlertTriangle,
+  Armchair,
+  Box,
+  ChevronDown,
+  ChevronUp,
+  Copy,
+  Image as ImageIcon,
+  LayoutGrid,
+  Loader2,
+  Maximize2,
+  Minus,
+  Palette,
+  Pencil,
+  Plus,
+  Printer,
+  RotateCw,
+  Scan,
+  Search,
+  Trash2,
+  Upload,
+  UserPlus,
+  Users,
+  X,
+} from "lucide-react";
+import SeatingMoveMenu from "./SeatingMoveMenu.jsx";
+import { HallMapSeedModal } from "./HallMapSeedModal.jsx";
+import { extractTableNumber } from "../lib/iplanSeatingPush.js";
+import {
+  DECOR_KINDS,
+  GROUP_COLORS,
+  HALL_BOUNDS,
+  HALL_WORLD,
+  TABLE_FINISHES,
+  TABLE_SHAPES,
+  compareTablesByOrder,
+  getChairSlots,
+  normalizeTableFinish,
+  normalizeTableRotation,
+  normalizeTableShape,
+  planIplanHallSeed,
+} from "../lib/hallLayout.js";
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const snap4 = (v) => Math.round(v / 4) * 4;
+
+const STATUS_STYLE = {
+  empty: { label: "ריק", ring: "#cbd5e1", text: "#64748b", chip: "bg-slate-100 text-slate-600" },
+  partial: { label: "חלקי", ring: "#cca85e", text: "#8f7136", chip: "bg-gold-100 text-gold-700" },
+  full: { label: "מלא", ring: "#8a9a6f", text: "#586843", chip: "bg-sage-100 text-sage-600" },
+  over: { label: "חריגה", ring: "#e11d48", text: "#be123c", chip: "bg-rose-100 text-rose-700" },
+};
+
+function Palm({ x, y, s = 1 }) {
+  return (
+    <g transform={`translate(${x} ${y}) scale(${s})`} filter="url(#hm-softShadow)">
+      {[0, 45, 90, 135, 180, 225, 270, 315].map((a) => (
+        <ellipse
+          key={a}
+          cx="0"
+          cy="-11"
+          rx="4.2"
+          ry="12"
+          transform={`rotate(${a + (x % 20)})`}
+          fill="url(#hm-leaf)"
+        />
+      ))}
+      <circle r="3" fill="#3f6b2f" />
+    </g>
+  );
+}
+
+function Steps({ x, y, w, h, n, fill, line }) {
+  return (
+    <g>
+      <rect x={x} y={y} width={w} height={h} fill={fill} />
+      {Array.from({ length: n - 1 }, (_, i) => (
+        <line
+          key={i}
+          x1={x}
+          x2={x + w}
+          y1={y + (h / n) * (i + 1)}
+          y2={y + (h / n) * (i + 1)}
+          stroke={line}
+          strokeWidth="1"
+        />
+      ))}
+    </g>
+  );
+}
+
+function tableSvgShape(shape, pad, props = {}) {
+  const def = TABLE_SHAPES[shape] || TABLE_SHAPES.square;
+  if (shape === "round") {
+    return <circle r={def.w / 2 + pad} {...props} />;
+  }
+  return (
+    <rect
+      x={-def.w / 2 - pad}
+      y={-def.h / 2 - pad}
+      width={def.w + pad * 2}
+      height={def.h + pad * 2}
+      rx={3 + pad}
+      {...props}
+    />
+  );
+}
+
+function formatTableShortLabel(t) {
+  const num = extractTableNumber(t?.name);
+  if (num != null) return String(num);
+  const raw = String(t?.name || "").trim();
+  const stripped = raw.replace(/^שולחן\s+/u, "").trim();
+  return (stripped || raw).slice(0, 8);
+}
+
+const PALM_COORDS = [
+  [62, 205, 1.15], [80, 300, 1], [58, 395, 1.2], [84, 470, 0.95], [60, 560, 1.1],
+  [80, 660, 1.2], [55, 740, 1], [786, 215, 1.1], [792, 305, 1], [781, 395, 1.2],
+  [793, 485, 1], [782, 575, 1.15], [790, 665, 1.05], [785, 745, 1],
+];
+
+const COLUMNS_X = [122, 215, 342, 428, 535, 612, 700];
+
+export default function HallMap({
+  guests = [],
+  tables = [],
+  setTables,
+  categories = [],
+  canEdit = false,
+  isAdmin = false,
+  isOwner = false,
+  hallLayout,
+  onUpdateHallLayout,
+  onUploadBackground,
+  assign,
+  unassign,
+  moveGuest,
+  seatsUsed,
+  guestSeats,
+  tableCapacity,
+  seatingParityView = null,
+  onOpenAuditForTable = null,
+  notify,
+  confirmDialog,
+}) {
+  const workspaceRef = useRef(null);
+  const mapWrapRef = useRef(null);
+  const svgRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () => typeof window !== "undefined" && window.matchMedia("(max-width: 1023px)").matches
+  );
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [panelTab, setPanelTab] = useState("waiting"); // "waiting" | "table"
+  const [editMode, setEditMode] = useState(false);
+  const [editSubTab, setEditSubTab] = useState("select"); // "select" | "elements" | "sketch"
+  const [selectedTableId, setSelectedTableId] = useState(null);
+  const [selectedDecorId, setSelectedDecorId] = useState(null);
+  const [assignGuestId, setAssignGuestId] = useState(null);
+  const [colorBy, setColorBy] = useState("occupancy"); // "occupancy" | "group"
+  const [activeGroupFilter, setActiveGroupFilter] = useState(null);
+  const [tilt, setTilt] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [waitQuery, setWaitQuery] = useState("");
+  const [waitCat, setWaitCat] = useState("all");
+  const [vb, setVb] = useState({ x: 84, y: 162, w: 698, h: 544 });
+  const [hoverTip, setHoverTip] = useState(null);
+  const [dragState, setDragState] = useState(null); // guest drag { guestId, x, y, overTableId }
+  const [editDragOffset, setEditDragOffset] = useState(null); // { kind, id, x, y }
+  const [uploadingBg, setUploadingBg] = useState(false);
+  const [seedOpen, setSeedOpen] = useState(false);
+  const [highlightTableId, setHighlightTableId] = useState(null);
+  const [addToTableOpen, setAddToTableOpen] = useState(false);
+  const [addSearch, setAddSearch] = useState("");
+  const [addCat, setAddCat] = useState("all");
+
+  const panRef = useRef(null);
+  const pinchRef = useRef(null);
+  const pointersRef = useRef(new Map());
+  const dragMoveRef = useRef(null);
+  const guestDragRef = useRef(null);
+  const decorSeqRef = useRef(1);
+  const vbRef = useRef(vb);
+
+  useEffect(() => {
+    vbRef.current = vb;
+  }, [vb]);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const onChange = () => setIsMobileViewport(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  const guestById = useMemo(
+    () => Object.fromEntries(guests.map((g) => [g.id, g])),
+    [guests]
+  );
+
+  const allCategories = useMemo(() => {
+    const out = [];
+    const seen = new Set();
+    for (const c of categories) {
+      if (c && !seen.has(c)) {
+        seen.add(c);
+        out.push(c);
+      }
+    }
+    for (const g of guests) {
+      if (g?.category && !seen.has(g.category)) {
+        seen.add(g.category);
+        out.push(g.category);
+      }
+    }
+    return out;
+  }, [categories, guests]);
+
+  const categoryColorMap = useMemo(() => {
+    const map = {};
+    allCategories.forEach((cat, idx) => {
+      map[cat] = GROUP_COLORS[idx % GROUP_COLORS.length];
+    });
+    return map;
+  }, [allCategories]);
+
+  const seatedStatsByCategory = useMemo(() => {
+    const seatsByCat = new Map();
+    let totalSeatedSeats = 0;
+    for (const t of tables) {
+      for (const gid of t.guestIds || []) {
+        const g = guestById[gid];
+        if (!g) continue;
+        const s = guestSeats(g);
+        totalSeatedSeats += s;
+        if (g.category) {
+          seatsByCat.set(g.category, (seatsByCat.get(g.category) || 0) + s);
+        }
+      }
+    }
+    const list = allCategories
+      .map((name) => ({ name, seats: seatsByCat.get(name) || 0, color: categoryColorMap[name] || "#94a3b8" }))
+      .filter((item) => item.seats > 0 || categories.includes(item.name));
+    return { totalSeatedSeats, seatsByCat, list };
+  }, [tables, guestById, guestSeats, allCategories, categoryColorMap, categories]);
+
+  const placedTables = useMemo(
+    () =>
+      tables.filter(
+        (t) => t.x != null && t.y != null && Number.isFinite(Number(t.x)) && Number.isFinite(Number(t.y))
+      ),
+    [tables]
+  );
+
+  const unplacedTables = useMemo(
+    () =>
+      tables
+        .filter(
+          (t) => t.x == null || t.y == null || !Number.isFinite(Number(t.x)) || !Number.isFinite(Number(t.y))
+        )
+        .sort(compareTablesByOrder),
+    [tables]
+  );
+
+  const assignedIds = useMemo(
+    () => new Set(tables.flatMap((t) => t.guestIds || [])),
+    [tables]
+  );
+
+  const waitingGuests = useMemo(
+    () => guests.filter((g) => g.rsvp === "confirmed" && !assignedIds.has(g.id)),
+    [guests, assignedIds]
+  );
+
+  const filteredWaiting = useMemo(() => {
+    const q = waitQuery.trim().toLowerCase();
+    return waitingGuests.filter((g) => {
+      if (waitCat !== "all" && g.category !== waitCat) return false;
+      if (q && !`${g.name || ""} ${g.phone || ""}`.toLowerCase().includes(q)) return false;
+      return true;
+    });
+  }, [waitingGuests, waitQuery, waitCat]);
+
+  const selectedTable = useMemo(
+    () => tables.find((t) => t.id === selectedTableId) || null,
+    [tables, selectedTableId]
+  );
+
+  const selectedDecor = useMemo(
+    () => (hallLayout?.decor || []).find((d) => d.id === selectedDecorId) || null,
+    [hallLayout?.decor, selectedDecorId]
+  );
+
+  const activeAssignGuest = useMemo(
+    () => (assignGuestId != null ? guestById[assignGuestId] || null : null),
+    [assignGuestId, guestById]
+  );
+
+  const draggingGuest = useMemo(
+    () => (dragState?.guestId != null ? guestById[dragState.guestId] || null : null),
+    [dragState, guestById]
+  );
+
+  const activeGuestForFit = editMode ? null : activeAssignGuest || draggingGuest;
+
+  const tableFitsGuest = useCallback(
+    (t, g) => {
+      if (!t || !g) return false;
+      return seatsUsed(t) + guestSeats(g) <= tableCapacity(t.type);
+    },
+    [seatsUsed, guestSeats, tableCapacity]
+  );
+
+  const tableStatus = useCallback(
+    (t) => {
+      const u = seatsUsed(t);
+      const cap = tableCapacity(t.type);
+      if (u === 0) return "empty";
+      if (u > cap) return "over";
+      return u === cap ? "full" : "partial";
+    },
+    [seatsUsed, tableCapacity]
+  );
+
+  const computeFitViewBox = useCallback(() => {
+    const el = mapWrapRef.current;
+    if (!el) return { x: 84, y: 162, w: 698, h: 544 };
+    const r = el.getBoundingClientRect();
+    if (!r.width || !r.height) return { x: 84, y: 162, w: 698, h: 544 };
+    const top = 62;
+    const bottom = 44;
+    const side = 12;
+    const s = Math.max(
+      HALL_BOUNDS.w / Math.max(100, r.width - side * 2),
+      HALL_BOUNDS.h / Math.max(100, r.height - top - bottom)
+    );
+    return {
+      x: HALL_BOUNDS.x + HALL_BOUNDS.w / 2 - (r.width * s) / 2,
+      y: HALL_BOUNDS.y - top * s,
+      w: r.width * s,
+      h: r.height * s,
+    };
+  }, []);
+
+  const fitAll = useCallback(() => {
+    setVb(computeFitViewBox());
+  }, [computeFitViewBox]);
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => setVb(computeFitViewBox()));
+    return () => cancelAnimationFrame(raf);
+  }, [computeFitViewBox, isMobileViewport]);
+
+  const zoomBy = useCallback((factor, cx, cy) => {
+    setVb((prev) => {
+      const w = clamp(prev.w * factor, 160, 1600);
+      const k = w / prev.w;
+      const centerX = cx ?? prev.x + prev.w / 2;
+      const centerY = cy ?? prev.y + prev.h / 2;
+      return {
+        x: centerX - (centerX - prev.x) * k,
+        y: centerY - (centerY - prev.y) * k,
+        w,
+        h: prev.h * k,
+      };
+    });
+  }, []);
+
+  const toSvgPoint = useCallback((clientX, clientY) => {
+    const svg = svgRef.current;
+    if (!svg || !svg.getScreenCTM) return null;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return null;
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    return pt.matrixTransform(ctm.inverse());
+  }, []);
+
+  // Non-passive wheel zoom so page doesn't scroll while zooming over the hall map.
+  useEffect(() => {
+    const el = mapWrapRef.current;
+    if (!el) return undefined;
+    const onWheel = (e) => {
+      e.preventDefault();
+      const pt = toSvgPoint(e.clientX, e.clientY);
+      const factor = e.deltaY < 0 ? 0.86 : 1.16;
+      zoomBy(factor, pt?.x, pt?.y);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [toSvgPoint, zoomBy]);
+
+  const focusTable = useCallback((t) => {
+    if (!t || t.x == null || t.y == null) return;
+    setVb({ x: Number(t.x) - 160, y: Number(t.y) - 125, w: 320, h: 250 });
+    setHighlightTableId(t.id);
+    setTimeout(() => setHighlightTableId((prev) => (prev === t.id ? null : prev)), 2200);
+  }, []);
+
+  const searchResults = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return [];
+    const matchingTables = [...tables]
+      .filter(
+        (t) =>
+          String(t.name || "").toLowerCase().includes(q) ||
+          String(t.subtitle || "").toLowerCase().includes(q)
+      )
+      .sort(compareTablesByOrder);
+    const out = matchingTables.map((t) => ({
+      kind: "table",
+      id: `t-${t.id}`,
+      label: t.name,
+      sub: t.subtitle || `${seatsUsed(t)}/${tableCapacity(t.type)}`,
+      table: t,
+    }));
+    const tableByGuest = new Map();
+    for (const t of tables) {
+      for (const gid of t.guestIds || []) tableByGuest.set(gid, t);
+    }
+    for (const g of guests) {
+      if (out.length >= 10) break;
+      if (!`${g.name || ""} ${g.phone || ""}`.toLowerCase().includes(q)) continue;
+      const tbl = tableByGuest.get(g.id) || null;
+      out.push({
+        kind: "guest",
+        id: `g-${g.id}`,
+        label: g.name,
+        sub: tbl ? `יושב ב־${tbl.name}` : g.rsvp === "confirmed" ? "ממתין לשיבוץ" : "טרם אישר הגעה",
+        guest: g,
+        table: tbl,
+      });
+    }
+    return out.slice(0, 10);
+  }, [searchQuery, tables, guests, seatsUsed, tableCapacity]);
+
+  const handleSelectSearchResult = (res) => {
+    setSearchQuery("");
+    if (res.kind === "table") {
+      setSelectedTableId(res.table.id);
+      setSelectedDecorId(null);
+      if (editMode) setEditSubTab("select");
+      else setPanelTab("table");
+      if (isMobileViewport) setSheetOpen(true);
+      focusTable(res.table);
+    } else if (res.table) {
+      setSelectedTableId(res.table.id);
+      setSelectedDecorId(null);
+      if (editMode) setEditMode(false);
+      setPanelTab("table");
+      if (isMobileViewport) setSheetOpen(true);
+      focusTable(res.table);
+    } else if (res.guest.rsvp === "confirmed" && canEdit) {
+      if (!placedTables.some((t) => tableFitsGuest(t, res.guest))) {
+        notify?.("אין כרגע שולחן במפה עם מספיק מקומות פנויים עבור רשומה זו", { tone: "error" });
+        return;
+      }
+      setAssignGuestId(res.guest.id);
+      setEditMode(false);
+      setPanelTab("waiting");
+      if (isMobileViewport) setSheetOpen(false);
+      notify?.(`בחרו שולחן מודגש בירוק במפה לשיבוץ ${res.guest.name}`, { tone: "info" });
+    } else {
+      notify?.("אפשר לשבץ רק מוזמנים שאישרו הגעה", { tone: "info" });
+    }
+  };
+
+  const handleAssignWithUndo = useCallback(
+    (tableId, guestId) => {
+      const t = tables.find((x) => x.id === tableId);
+      const g = guestById[guestId];
+      if (!t || !g) return;
+      if (!tableFitsGuest(t, g)) {
+        notify?.(`אין מספיק מקום פנוי ב־${t.name}`, { tone: "error" });
+        return;
+      }
+      assign(tableId, guestId);
+      setAssignGuestId(null);
+      setSelectedTableId(tableId);
+      notify?.(`${g.name} שובצו ל־${t.name}`, {
+        tone: "success",
+        action: {
+          label: "ביטול",
+          onClick: () => unassign(tableId, guestId),
+        },
+      });
+    },
+    [tables, guestById, tableFitsGuest, assign, unassign, notify]
+  );
+
+  // Desktop guest drag-and-drop from waiting list onto SVG table.
+  useEffect(() => {
+    if (!dragState) return undefined;
+    const onMove = (e) => {
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      const tblEl = el?.closest?.("[data-table-id]");
+      const overId = tblEl ? Number(tblEl.getAttribute("data-table-id")) : null;
+      guestDragRef.current = { ...dragState, x: e.clientX, y: e.clientY, overTableId: overId };
+      setDragState(guestDragRef.current);
+    };
+    const onUp = () => {
+      const current = guestDragRef.current;
+      guestDragRef.current = null;
+      setDragState(null);
+      if (current?.overTableId != null && current?.guestId != null) {
+        handleAssignWithUndo(current.overTableId, current.guestId);
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [dragState !== null]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Keyboard arrow nudge in edit mode.
+  useEffect(() => {
+    if (!editMode || !canEdit) return undefined;
+    const onKeyDown = (e) => {
+      const tag = document.activeElement?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const step = e.shiftKey ? 10 : 2;
+      let dx = 0;
+      let dy = 0;
+      if (e.key === "ArrowRight") dx = step;
+      else if (e.key === "ArrowLeft") dx = -step;
+      else if (e.key === "ArrowDown") dy = step;
+      else if (e.key === "ArrowUp") dy = -step;
+      else return;
+      if (selectedTableId != null) {
+        e.preventDefault();
+        setTables((prev) =>
+          prev.map((t) =>
+            t.id === selectedTableId && t.x != null && t.y != null
+              ? { ...t, x: clamp(Math.round(Number(t.x) + dx), 40, HALL_WORLD.width - 40), y: clamp(Math.round(Number(t.y) + dy), 40, HALL_WORLD.height - 40) }
+              : t
+          )
+        );
+      } else if (selectedDecorId != null) {
+        e.preventDefault();
+        onUpdateHallLayout?.((prev) => ({
+          ...prev,
+          decor: (prev.decor || []).map((d) =>
+            d.id === selectedDecorId
+              ? { ...d, x: clamp(Math.round(d.x + dx), 40, HALL_WORLD.width - 40), y: clamp(Math.round(d.y + dy), 40, HALL_WORLD.height - 40) }
+              : d
+          ),
+        }));
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [editMode, canEdit, selectedTableId, selectedDecorId, setTables, onUpdateHallLayout]);
+
+  const onSvgPointerDown = (e) => {
+    if (e.button !== 0 && e.pointerType === "mouse") return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      pinchRef.current = { dist, vb: { ...vbRef.current } };
+      panRef.current = null;
+      return;
+    }
+
+    const tblEl = e.target.closest?.("[data-table-id]");
+    const decorEl = e.target.closest?.("[data-decor-id]");
+
+    if (editMode && canEdit && tblEl) {
+      e.stopPropagation();
+      const tid = Number(tblEl.getAttribute("data-table-id"));
+      const t = tables.find((x) => x.id === tid);
+      const pt = toSvgPoint(e.clientX, e.clientY);
+      if (t && pt) {
+        setSelectedTableId(tid);
+        setSelectedDecorId(null);
+        setEditSubTab("select");
+        dragMoveRef.current = {
+          kind: "table",
+          id: tid,
+          dx: Number(t.x) - pt.x,
+          dy: Number(t.y) - pt.y,
+          x: Number(t.x),
+          y: Number(t.y),
+        };
+        setEditDragOffset({ kind: "table", id: tid, x: Number(t.x), y: Number(t.y) });
+      }
+      return;
+    }
+
+    if (editMode && canEdit && decorEl) {
+      e.stopPropagation();
+      const did = decorEl.getAttribute("data-decor-id");
+      const d = (hallLayout?.decor || []).find((x) => x.id === did);
+      const pt = toSvgPoint(e.clientX, e.clientY);
+      if (d && pt) {
+        setSelectedDecorId(did);
+        setSelectedTableId(null);
+        setEditSubTab("select");
+        dragMoveRef.current = {
+          kind: "decor",
+          id: did,
+          dx: d.x - pt.x,
+          dy: d.y - pt.y,
+          x: d.x,
+          y: d.y,
+        };
+        setEditDragOffset({ kind: "decor", id: did, x: d.x, y: d.y });
+      }
+      return;
+    }
+
+    if (!tblEl && !decorEl) {
+      panRef.current = {
+        pointerId: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        vb: { ...vbRef.current },
+      };
+    }
+  };
+
+  const onSvgPointerMove = (e) => {
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+
+    if (pointersRef.current.size === 2 && pinchRef.current) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      if (dist > 10 && pinchRef.current.dist > 10) {
+        const scale = pinchRef.current.dist / dist;
+        const base = pinchRef.current.vb;
+        const w = clamp(base.w * scale, 160, 1600);
+        const h = base.h * (w / base.w);
+        setVb({
+          x: base.x + (base.w - w) / 2,
+          y: base.y + (base.h - h) / 2,
+          w,
+          h,
+        });
+      }
+      return;
+    }
+
+    if (dragMoveRef.current) {
+      const pt = toSvgPoint(e.clientX, e.clientY);
+      if (!pt) return;
+      const nx = clamp(snap4(pt.x + dragMoveRef.current.dx), 40, HALL_WORLD.width - 40);
+      const ny = clamp(snap4(pt.y + dragMoveRef.current.dy), 40, HALL_WORLD.height - 40);
+      dragMoveRef.current.x = nx;
+      dragMoveRef.current.y = ny;
+      setEditDragOffset({ kind: dragMoveRef.current.kind, id: dragMoveRef.current.id, x: nx, y: ny });
+      return;
+    }
+
+    if (panRef.current && panRef.current.pointerId === e.pointerId) {
+      const rect = svgRef.current?.getBoundingClientRect();
+      if (!rect || !rect.width || !rect.height) return;
+      const dx = ((e.clientX - panRef.current.startX) / rect.width) * panRef.current.vb.w;
+      const dy = ((e.clientY - panRef.current.startY) / rect.height) * panRef.current.vb.h;
+      setVb({
+        ...panRef.current.vb,
+        x: panRef.current.vb.x - dx,
+        y: panRef.current.vb.y - dy,
+      });
+    }
+  };
+
+  const onSvgPointerUp = (e) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    panRef.current = null;
+
+    if (dragMoveRef.current) {
+      const moved = dragMoveRef.current;
+      dragMoveRef.current = null;
+      setEditDragOffset(null);
+      if (moved.kind === "table") {
+        setTables((prev) =>
+          prev.map((t) => (t.id === moved.id ? { ...t, x: moved.x, y: moved.y } : t))
+        );
+      } else if (moved.kind === "decor") {
+        onUpdateHallLayout?.((prev) => ({
+          ...prev,
+          decor: (prev.decor || []).map((d) =>
+            d.id === moved.id ? { ...d, x: moved.x, y: moved.y } : d
+          ),
+        }));
+      }
+    }
+  };
+
+  const onTableClick = (t) => {
+    if (editMode) {
+      setSelectedTableId(t.id);
+      setSelectedDecorId(null);
+      setEditSubTab("select");
+      if (isMobileViewport) setSheetOpen(true);
+      return;
+    }
+    if (activeAssignGuest) {
+      handleAssignWithUndo(t.id, activeAssignGuest.id);
+      return;
+    }
+    setSelectedTableId(t.id);
+    setSelectedDecorId(null);
+    setAddToTableOpen(false);
+    setAddCat("all");
+    setPanelTab("table");
+    if (isMobileViewport) setSheetOpen(true);
+  };
+
+  const handleToggleEdit = () => {
+    const next = !editMode;
+    setEditMode(next);
+    setAssignGuestId(null);
+    if (next) {
+      setEditSubTab(selectedTableId != null || selectedDecorId != null ? "select" : "elements");
+      if (isMobileViewport) setSheetOpen(true);
+    } else {
+      setPanelTab(selectedTableId != null ? "table" : "waiting");
+      if (isMobileViewport) setSheetOpen(false);
+    }
+  };
+
+  const handleQuickAddTable = (type) => {
+    const isKnight = type === "knight";
+    const nextId = tables.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
+    const maxNum = tables.reduce((m, x) => {
+      const n = extractTableNumber(x.name);
+      return n != null && n > m ? n : m;
+    }, 0);
+    const nextNum = maxNum > 0 ? maxNum + 1 : nextId;
+    const stagger = (tables.length % 5) * 16;
+    const newTbl = {
+      id: nextId,
+      name: `שולחן ${nextNum}`,
+      subtitle: "",
+      type: isKnight ? "knight" : "standard",
+      guestIds: [],
+      x: clamp(snap4(412 + stagger - 32), 140, 700),
+      y: clamp(snap4(310 + stagger - 24), 210, 620),
+      rotation: isKnight ? 90 : 0,
+      shape: isKnight ? "knight" : "square",
+      finish: isKnight ? "wood" : "linen",
+    };
+    setTables((prev) => [...prev, newTbl]);
+    setSelectedTableId(nextId);
+    setSelectedDecorId(null);
+    setEditSubTab("select");
+    focusTable(newTbl);
+  };
+
+  const handleChangeShape = async (t, newShape) => {
+    const currentlyKnight = t.type === "knight";
+    const willBeKnight = newShape === "knight";
+    if (currentlyKnight && !willBeKnight && seatsUsed(t) > 12) {
+      const ok = await confirmDialog?.({
+        title: "הקטנת שולחן אבירים",
+        message: `ב־${t.name} יושבים כרגע ${seatsUsed(t)} מקומות. שינוי לשולחן רגיל (12) ייצור חריגת קיבולת. להמשיך?`,
+        confirmLabel: "שנה בכל זאת",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    setTables((prev) =>
+      prev.map((x) =>
+        x.id === t.id
+          ? { ...x, shape: newShape, type: willBeKnight ? "knight" : "standard" }
+          : x
+      )
+    );
+  };
+
+  const handleDeleteTable = async (t) => {
+    if (t.guestIds?.length) {
+      const ok = await confirmDialog?.({
+        title: `מחיקת ${t.name}`,
+        message: `בשולחן זה יושבות ${t.guestIds.length} רשומות. המחיקה תחזיר אותן לרשימת ההמתנה (וגם תסיר אותן מ־iPlan בסנכרון הבא). להמשיך?`,
+        confirmLabel: "מחק שולחן",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    setTables((prev) => prev.filter((x) => x.id !== t.id));
+    setSelectedTableId(null);
+    if (editMode) setEditSubTab("elements");
+    else setPanelTab("waiting");
+  };
+
+  const handleDuplicateTable = (t) => {
+    const nextId = tables.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
+    const copy = {
+      id: nextId,
+      name: `${t.name} (עותק)`,
+      subtitle: t.subtitle || "",
+      type: t.type,
+      guestIds: [],
+      x: t.x != null ? clamp(Number(t.x) + 32, 40, HALL_WORLD.width - 40) : 410,
+      y: t.y != null ? clamp(Number(t.y) + 24, 40, HALL_WORLD.height - 40) : 420,
+      rotation: normalizeTableRotation(t.rotation),
+      shape: normalizeTableShape(t.shape, t.type),
+      finish: normalizeTableFinish(t.finish),
+    };
+    setTables((prev) => [...prev, copy]);
+    setSelectedTableId(nextId);
+  };
+
+  const handlePlaceTable = (t) => {
+    const offset = (unplacedTables.indexOf(t) % 6) * 28;
+    setTables((prev) =>
+      prev.map((x) =>
+        x.id === t.id
+          ? {
+              ...x,
+              x: clamp(410 + offset, 120, 720),
+              y: clamp(320 + offset, 200, 620),
+              shape: normalizeTableShape(x.shape, x.type),
+              finish: normalizeTableFinish(x.finish),
+              rotation: normalizeTableRotation(x.rotation),
+            }
+          : x
+      )
+    );
+    setSelectedTableId(t.id);
+  };
+
+  const handleAddDecor = (kind) => {
+    const def = DECOR_KINDS[kind];
+    if (!def) return;
+    const existingIds = new Set((hallLayout?.decor || []).map((d) => d.id));
+    let id = `d-${decorSeqRef.current++}`;
+    while (existingIds.has(id)) id = `d-${decorSeqRef.current++}`;
+    const nextItem = { id, kind, label: def.label, x: 410, y: 310, w: def.w, h: def.h, rot: 0 };
+    onUpdateHallLayout?.((prev) => ({
+      ...prev,
+      decor: [...(prev.decor || []), nextItem],
+    }));
+    setSelectedDecorId(id);
+    setSelectedTableId(null);
+    setEditSubTab("select");
+  };
+
+  const handleUploadBgFile = async (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !onUploadBackground) return;
+    setUploadingBg(true);
+    try {
+      const url = await onUploadBackground(file);
+      if (url) {
+        onUpdateHallLayout?.((prev) => ({ ...prev, backgroundUrl: url }));
+        notify?.("תמונת הסקיצה הועלתה בהצלחה ✓", { tone: "success" });
+      }
+    } catch (err) {
+      notify?.(
+        err?.message === "file_too_large"
+          ? "הקובץ גדול מדי (עד 8MB)."
+          : "העלאת תמונת הסקיצה נכשלה.",
+        { tone: "error" }
+      );
+    } finally {
+      setUploadingBg(false);
+    }
+  };
+
+  const seedPlan = useMemo(
+    () => (seedOpen ? planIplanHallSeed({ tables, guests }) : null),
+    [seedOpen, tables, guests]
+  );
+
+  const confirmApplySeed = () => {
+    if (!seedPlan) return;
+    setTables(seedPlan.nextTables);
+    onUpdateHallLayout?.((prev) => ({
+      ...prev,
+      enabled: true,
+      decor: prev.decor?.length ? prev.decor : seedPlan.nextDecor,
+      meta: {
+        seededFrom: "iplan-sketch-284821",
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+    setSeedOpen(false);
+    notify?.(`נטענו ${seedPlan.updatedCount + seedPlan.createdCount} שולחנות למפת האולם ✓`, {
+      tone: "success",
+    });
+  };
+
+  const handleFullscreen = () => {
+    const el = workspaceRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) document.exitFullscreen?.();
+    else el.requestFullscreen?.();
+  };
+
+  const toggleFlagForWedding = () => {
+    onUpdateHallLayout?.((prev) => ({ ...prev, enabled: !prev.enabled }));
+    notify?.(
+      hallLayout?.enabled
+        ? "מפת האולם הוסתרה משאר השותפים (זמינה לאדמין בלבד)."
+        : "מפת האולם הופעלה לחתונה זו ✓",
+      { tone: "success" }
+    );
+  };
+
+  const waitingSeatsByCategory = useMemo(() => {
+    const map = new Map();
+    for (const g of waitingGuests) {
+      if (!g.category) continue;
+      map.set(g.category, (map.get(g.category) || 0) + guestSeats(g));
+    }
+    return map;
+  }, [waitingGuests, guestSeats]);
+
+  const quickAddList = useMemo(() => {
+    if (!addToTableOpen || !selectedTable) return [];
+    const q = addSearch.trim().toLowerCase();
+    const room = tableCapacity(selectedTable.type) - seatsUsed(selectedTable);
+    return waitingGuests
+      .filter((g) => addCat === "all" || g.category === addCat)
+      .filter((g) => !q || `${g.name || ""} ${g.phone || ""}`.toLowerCase().includes(q))
+      .map((g) => ({ g, fits: guestSeats(g) <= room }));
+  }, [addToTableOpen, addSearch, addCat, selectedTable, waitingGuests, tableCapacity, seatsUsed, guestSeats]);
+
+  // --- Panel inner content (shared between Desktop sidebar & Mobile Portal bottom sheet) ---
+  const panelBody = editMode && canEdit ? (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Studio edit header */}
+      <div className="shrink-0 border-b border-gold-200/80 bg-gold-50/70 px-3 pt-2.5 pb-2">
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-gold-500 text-white shadow-2xs">
+              <Pencil size={13} />
+            </span>
+            <p className="truncate text-xs font-bold text-slate-800">מצב עריכת סקיצה</p>
+          </div>
+          <button
+            type="button"
+            onClick={handleToggleEdit}
+            className="min-h-9 shrink-0 rounded-lg bg-white px-2.5 text-[11px] font-bold text-slate-700 ring-1 ring-linen-300 transition hover:border-gold-400 hover:bg-linen-50 sm:min-h-7"
+          >
+            סיום עריכה
+          </button>
+        </div>
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-white/80 p-1 ring-1 ring-gold-200/70">
+          {[
+            { id: "select", label: "בחירה" },
+            { id: "elements", label: "אלמנטים" },
+            { id: "sketch", label: "סקיצה ורקע" },
+          ].map((sub) => (
+            <button
+              key={sub.id}
+              type="button"
+              onClick={() => setEditSubTab(sub.id)}
+              className={`min-h-11 rounded-lg px-2 text-xs font-bold transition sm:min-h-9 ${
+                editSubTab === sub.id
+                  ? "bg-gold-500 text-white shadow-xs"
+                  : "text-slate-600 hover:bg-gold-50 hover:text-slate-900"
+              }`}
+            >
+              {sub.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Scrollable studio body */}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
+        {editSubTab === "select" && (
+          <div className="space-y-3">
+            {!selectedTable && !selectedDecor && (
+              <div className="rounded-2xl border border-dashed border-linen-300 bg-linen-50/60 p-4 text-center">
+                <p className="text-xs font-bold text-slate-700">
+                  לא נבחר שולחן או אלמנט
+                </p>
+                <p className="mt-1 text-[11px] leading-relaxed text-slate-500">
+                  לחצו על שולחן או אלמנט במפה כדי לערוך אותו, או גררו להזזה (חיצים במקלדת לדיוק).
+                </p>
+                <div className="mt-3 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditSubTab("elements")}
+                    className="btn-secondary min-h-11 w-full justify-center text-xs sm:min-h-9"
+                  >
+                    <Plus size={14} /> הוספת אלמנטים ושולחנות
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditSubTab("sketch")}
+                    className="btn-secondary min-h-11 w-full justify-center text-xs sm:min-h-9"
+                  >
+                    <ImageIcon size={14} /> תמונת סקיצה ורקע
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Selected table editor */}
+            {selectedTable && (
+              <div className="space-y-2.5 rounded-2xl border border-linen-300 bg-white p-3 shadow-2xs">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-bold text-slate-800">עריכת שולחן נבחר</p>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleDuplicateTable(selectedTable)}
+                      aria-label="שכפול שולחן"
+                      className="btn-icon h-9 w-9"
+                    >
+                      <Copy size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteTable(selectedTable)}
+                      aria-label="מחיקת שולחן"
+                      className="btn-icon-danger h-9 w-9"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  </div>
+                </div>
+                <input
+                  value={selectedTable.name}
+                  onChange={(e) =>
+                    setTables((prev) =>
+                      prev.map((x) => (x.id === selectedTable.id ? { ...x, name: e.target.value } : x))
+                    )
+                  }
+                  placeholder="שם השולחן"
+                  className="min-h-10 w-full rounded-xl border border-slate-200 px-3 text-sm font-semibold outline-none focus:border-gold-400"
+                />
+                <input
+                  value={selectedTable.subtitle || ""}
+                  onChange={(e) =>
+                    setTables((prev) =>
+                      prev.map((x) => (x.id === selectedTable.id ? { ...x, subtitle: e.target.value } : x))
+                    )
+                  }
+                  placeholder="תת־תיאור אישי"
+                  className="min-h-10 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-gold-400"
+                />
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-500">צורה</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {Object.entries(TABLE_SHAPES).map(([key, def]) => {
+                      const active = normalizeTableShape(selectedTable.shape, selectedTable.type) === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => handleChangeShape(selectedTable, key)}
+                          className={`min-h-10 rounded-xl border px-2 text-xs font-semibold transition sm:min-h-9 ${
+                            active
+                              ? "border-gold-500 bg-gold-50 text-gold-700"
+                              : "border-slate-200 bg-white text-slate-600 hover:border-gold-300"
+                          }`}
+                        >
+                          {def.label} ({key === "knight" ? 24 : 12})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 block text-[11px] font-semibold text-slate-500">גימור</label>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {Object.entries(TABLE_FINISHES).map(([key, label]) => {
+                      const active = normalizeTableFinish(selectedTable.finish) === key;
+                      return (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() =>
+                            setTables((prev) =>
+                              prev.map((x) => (x.id === selectedTable.id ? { ...x, finish: key } : x))
+                            )
+                          }
+                          className={`min-h-10 rounded-xl border px-2 text-xs font-semibold transition sm:min-h-9 ${
+                            active
+                              ? "border-gold-500 bg-gold-50 text-gold-700"
+                              : "border-slate-200 bg-white text-slate-600 hover:border-gold-300"
+                          }`}
+                        >
+                          {label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                    <span className="inline-flex items-center gap-1"><RotateCw size={12} /> סיבוב</span>
+                    <span className="tabular-nums">{normalizeTableRotation(selectedTable.rotation)}°</span>
+                  </label>
+                  <input
+                    type="range"
+                    min="0"
+                    max="355"
+                    step="5"
+                    value={normalizeTableRotation(selectedTable.rotation)}
+                    onChange={(e) =>
+                      setTables((prev) =>
+                        prev.map((x) => (x.id === selectedTable.id ? { ...x, rotation: Number(e.target.value) } : x))
+                      )
+                    }
+                    className="w-full accent-gold-500"
+                  />
+                  <div className="mt-1 grid grid-cols-4 gap-1">
+                    {[0, 45, 90, 135].map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        onClick={() =>
+                          setTables((prev) =>
+                            prev.map((x) => (x.id === selectedTable.id ? { ...x, rotation: deg } : x))
+                          )
+                        }
+                        className="min-h-9 rounded-lg bg-linen-100 text-[11px] font-semibold text-slate-700 hover:bg-linen-200 sm:min-h-8"
+                      >
+                        {deg}°
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Selected decor editor */}
+            {selectedDecor && (
+              <div className="space-y-2 rounded-2xl border border-linen-300 bg-white p-3 shadow-2xs">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-bold text-slate-800">עריכת אלמנט באולם</p>
+                  <button
+                    type="button"
+                    aria-label="מחיקת אלמנט"
+                    onClick={() => {
+                      onUpdateHallLayout?.((prev) => ({
+                        ...prev,
+                        decor: (prev.decor || []).filter((d) => d.id !== selectedDecor.id),
+                      }));
+                      setSelectedDecorId(null);
+                    }}
+                    className="btn-icon-danger h-9 w-9"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+                <input
+                  value={selectedDecor.label}
+                  onChange={(e) =>
+                    onUpdateHallLayout?.((prev) => ({
+                      ...prev,
+                      decor: (prev.decor || []).map((d) =>
+                        d.id === selectedDecor.id ? { ...d, label: e.target.value } : d
+                      ),
+                    }))
+                  }
+                  className="min-h-10 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-gold-400"
+                />
+                <div className="grid grid-cols-2 gap-2 text-[11px]">
+                  <label className="text-slate-500">
+                    רוחב ({selectedDecor.w})
+                    <input
+                      type="range"
+                      min="32"
+                      max="280"
+                      value={selectedDecor.w}
+                      onChange={(e) =>
+                        onUpdateHallLayout?.((prev) => ({
+                          ...prev,
+                          decor: (prev.decor || []).map((d) =>
+                            d.id === selectedDecor.id ? { ...d, w: Number(e.target.value) } : d
+                          ),
+                        }))
+                      }
+                      className="w-full accent-gold-500"
+                    />
+                  </label>
+                  <label className="text-slate-500">
+                    גובה ({selectedDecor.h})
+                    <input
+                      type="range"
+                      min="24"
+                      max="220"
+                      value={selectedDecor.h}
+                      onChange={(e) =>
+                        onUpdateHallLayout?.((prev) => ({
+                          ...prev,
+                          decor: (prev.decor || []).map((d) =>
+                            d.id === selectedDecor.id ? { ...d, h: Number(e.target.value) } : d
+                          ),
+                        }))
+                      }
+                      className="w-full accent-gold-500"
+                    />
+                  </label>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {editSubTab === "elements" && (
+          <div className="space-y-3">
+            {/* Quick add tables */}
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3">
+              <p className="mb-2 text-xs font-bold text-slate-800">הוספת שולחן חדש למפה</p>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleQuickAddTable("standard")}
+                  className="btn-primary min-h-11 justify-center px-2 text-xs sm:min-h-10"
+                >
+                  <Plus size={14} /> שולחן רגיל (12)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleQuickAddTable("knight")}
+                  className="btn-secondary min-h-11 justify-center px-2 text-xs sm:min-h-10"
+                >
+                  <Plus size={14} /> שולחן אבירים (24)
+                </button>
+              </div>
+            </div>
+
+            {/* Add decor buttons */}
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3">
+              <p className="mb-2 text-xs font-bold text-slate-800">אלמנטים באולם</p>
+              <div className="grid grid-cols-2 gap-1.5">
+                {Object.entries(DECOR_KINDS).map(([kind, def]) => (
+                  <button
+                    key={kind}
+                    type="button"
+                    onClick={() => handleAddDecor(kind)}
+                    className="min-h-11 rounded-xl border border-linen-300 bg-linen-50 px-2 text-xs font-semibold text-slate-700 transition hover:border-gold-400 hover:bg-gold-50 sm:min-h-9"
+                  >
+                    + {def.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Unplaced tables tray */}
+            {unplacedTables.length > 0 && (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-2.5">
+                <p className="mb-1.5 text-xs font-bold text-amber-900">
+                  שולחנות שעוד לא מוקמו ({unplacedTables.length})
+                </p>
+                <ul className="max-h-44 space-y-1 overflow-y-auto">
+                  {unplacedTables.map((t) => (
+                    <li key={t.id} className="flex items-center justify-between gap-2 rounded-xl bg-white px-2.5 py-1.5 text-xs">
+                      <span className="truncate font-semibold text-slate-700">{t.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          handlePlaceTable(t);
+                          setEditSubTab("select");
+                        }}
+                        className="min-h-9 shrink-0 rounded-lg bg-gold-500 px-2.5 font-bold text-white sm:min-h-8"
+                      >
+                        מקם במפה
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {editSubTab === "sketch" && (
+          <div className="space-y-3">
+            {/* Sketch background image */}
+            <div className="rounded-2xl border border-slate-200/80 bg-white p-3">
+              <p className="mb-1 flex items-center gap-1.5 text-xs font-bold text-slate-800">
+                <ImageIcon size={14} /> תמונת רקע סקיצה
+              </p>
+              <p className="mb-2.5 text-[11px] leading-relaxed text-slate-500">
+                העלו צילום של סקיצת האולם כרקע מתחת לשולחנות כדי למקם בקלות ובדיוק.
+              </p>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleUploadBgFile}
+                className="hidden"
+              />
+              {isOwner && onUploadBackground ? (
+                <button
+                  type="button"
+                  disabled={uploadingBg}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="btn-secondary min-h-11 w-full justify-center text-xs sm:min-h-10"
+                >
+                  {uploadingBg ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />}
+                  {hallLayout?.backgroundUrl ? "החלף תמונת סקיצה" : "העלה תמונת סקיצה"}
+                </button>
+              ) : (
+                <p className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] text-slate-500">
+                  רק בעלי החתונה יכולים להעלות תמונת סקיצה.
+                </p>
+              )}
+              {hallLayout?.backgroundUrl && (
+                <div className="mt-2.5 space-y-2">
+                  <label className="block text-[11px] font-semibold text-slate-500">
+                    שקיפות: {Math.round((hallLayout.backgroundOpacity ?? 0.55) * 100)}%
+                    <input
+                      type="range"
+                      min="0.1"
+                      max="1"
+                      step="0.05"
+                      value={hallLayout.backgroundOpacity ?? 0.55}
+                      onChange={(e) =>
+                        onUpdateHallLayout?.((prev) => ({
+                          ...prev,
+                          backgroundOpacity: Number(e.target.value),
+                        }))
+                      }
+                      className="mt-1 w-full accent-gold-500"
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => onUpdateHallLayout?.((prev) => ({ ...prev, backgroundUrl: "" }))}
+                    className="min-h-10 w-full rounded-xl bg-rose-50 text-xs font-semibold text-rose-700 ring-1 ring-rose-200 hover:bg-rose-100 sm:min-h-9"
+                  >
+                    הסר תמונת רקע
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Explicit Seed Button */}
+            {(isAdmin || isOwner) && (
+              <div
+                className={`rounded-2xl border p-3 ${
+                  placedTables.length === 0
+                    ? "border-gold-300 bg-gold-50/80"
+                    : "border-slate-200/80 bg-white"
+                }`}
+              >
+                <p className="text-xs font-bold text-slate-800">
+                  טעינת פריסת אולם מ־<bdi dir="ltr">iPlan</bdi> (36 שולחנות)
+                </p>
+                <p className="mt-0.5 text-[11px] text-slate-500">
+                  ממקם מחדש את 36 השולחנות (5–40) ושומר את כל המוזמנים המשובצים.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setSeedOpen(true)}
+                  className={`${
+                    placedTables.length === 0 ? "btn-primary" : "btn-secondary"
+                  } mt-2.5 min-h-11 w-full justify-center text-xs sm:min-h-10`}
+                >
+                  <LayoutGrid size={14} /> טען פריסת <bdi dir="ltr">iPlan</bdi> (36 שולחנות)
+                </button>
+              </div>
+            )}
+
+            {/* Admin feature flag toggle */}
+            {isAdmin && (
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-3">
+                <p className="mb-1.5 text-xs font-bold text-slate-800">חשיפה לשותפים (אדמין)</p>
+                <button
+                  type="button"
+                  onClick={toggleFlagForWedding}
+                  className="btn-secondary min-h-11 w-full justify-center text-xs sm:min-h-10"
+                >
+                  {hallLayout?.enabled ? "הסתר מפת אולם משותפים" : "הפעל מפת אולם לחתונה זו"}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  ) : (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Normal mode tab switcher — 2 tabs only */}
+      <div className="flex shrink-0 items-center gap-1 border-b border-linen-200 bg-linen-50/70 p-2">
+        <button
+          type="button"
+          onClick={() => setPanelTab("waiting")}
+          className={`min-h-11 flex-1 rounded-xl px-2 text-xs font-semibold transition sm:min-h-9 ${
+            panelTab === "waiting"
+              ? "bg-white text-slate-900 shadow-xs ring-1 ring-linen-300"
+              : "text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          ממתינים ({waitingGuests.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setPanelTab("table")}
+          className={`min-h-11 flex-1 rounded-xl px-2 text-xs font-semibold transition sm:min-h-9 ${
+            panelTab === "table"
+              ? "bg-white text-slate-900 shadow-xs ring-1 ring-linen-300"
+              : "text-slate-500 hover:text-slate-800"
+          }`}
+        >
+          {selectedTable ? `שולחן ${formatTableShortLabel(selectedTable)}` : "פרטי שולחן"}
+        </button>
+      </div>
+
+      {/* Scrollable body */}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
+        {panelTab === "waiting" && (
+          <div className="space-y-2.5">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto]">
+              <div className="relative">
+                <Search size={14} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                  value={waitQuery}
+                  onChange={(e) => setWaitQuery(e.target.value)}
+                  placeholder="חיפוש ממתינים…"
+                  aria-label="חיפוש ברשימת ממתינים לשיבוץ"
+                  className="min-h-10 w-full rounded-xl border border-slate-200 bg-white pr-8 pl-3 text-sm outline-none focus:border-gold-400 focus:ring-2 focus:ring-gold-200"
+                />
+              </div>
+              {categories.length > 0 && (
+                <select
+                  value={waitCat}
+                  onChange={(e) => setWaitCat(e.target.value)}
+                  aria-label="סינון ממתינים לפי קטגוריה"
+                  className="filter-select min-h-10 text-xs"
+                >
+                  <option value="all">כל הקטגוריות</option>
+                  {categories.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                </select>
+              )}
+            </div>
+
+            {filteredWaiting.length === 0 ? (
+              <p className="rounded-2xl bg-slate-50 px-4 py-6 text-center text-xs text-slate-500">
+                {waitingGuests.length === 0
+                  ? "כל המוזמנים שאישרו הגעה כבר משובצים ✓"
+                  : "אין תוצאות תואמות לסינון."}
+              </p>
+            ) : (
+              <ul className="space-y-1.5">
+                {filteredWaiting.map((g) => {
+                  const isPicking = assignGuestId === g.id;
+                  const seats = guestSeats(g);
+                  return (
+                    <li
+                      key={g.id}
+                      onPointerDown={(e) => {
+                        if (!canEdit || isMobileViewport || e.button !== 0) return;
+                        if (e.target.closest?.("button")) return;
+                        guestDragRef.current = { guestId: g.id, x: e.clientX, y: e.clientY, overTableId: null };
+                        setDragState(guestDragRef.current);
+                      }}
+                      className={`rounded-2xl border px-3 py-2 text-sm transition ${
+                        isPicking
+                          ? "border-sage-400 bg-sage-50 ring-2 ring-sage-200"
+                          : "border-slate-200/80 bg-white hover:border-gold-300"
+                      } ${canEdit && !isMobileViewport ? "cursor-grab active:cursor-grabbing" : ""}`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-semibold text-slate-800">{g.name}</p>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                            <span className="inline-flex items-center gap-1 rounded-full bg-linen-100 px-2 py-0.5 font-semibold text-slate-700 tabular-nums">
+                              {seats} {seats === 1 ? "מקום" : "מקומות"}
+                            </span>
+                            {g.category && (
+                              <span className="inline-flex items-center gap-1 truncate">
+                                <span
+                                  className="h-2 w-2 shrink-0 rounded-full"
+                                  style={{ backgroundColor: categoryColorMap[g.category] || "#cbd5e1" }}
+                                />
+                                <span className="truncate">{g.category}</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        {canEdit && (
+                          isPicking ? (
+                            <button
+                              type="button"
+                              onClick={() => setAssignGuestId(null)}
+                              aria-label={`ביטול שיבוץ עבור ${g.name}`}
+                              className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-xl bg-white px-3 py-1.5 text-xs font-bold text-slate-600 ring-1 ring-slate-200 transition hover:bg-rose-50 hover:text-rose-700 hover:ring-rose-200 sm:min-h-8"
+                            >
+                              <X size={13} />
+                              ביטול
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (!placedTables.some((t) => tableFitsGuest(t, g))) {
+                                  notify?.(
+                                    "אין כרגע שולחן במפה עם מספיק מקומות פנויים עבור רשומה זו",
+                                    { tone: "error" }
+                                  );
+                                  return;
+                                }
+                                setEditMode(false);
+                                setAssignGuestId(g.id);
+                                if (isMobileViewport) setSheetOpen(false);
+                              }}
+                              className="inline-flex min-h-11 shrink-0 items-center gap-1 rounded-xl bg-gold-50 px-3 py-1.5 text-xs font-bold text-gold-700 ring-1 ring-gold-200 transition hover:bg-gold-100 sm:min-h-8"
+                            >
+                              <UserPlus size={13} />
+                              שבץ
+                            </button>
+                          )
+                        )}
+                      </div>
+                      {isPicking && (
+                        <div className="pointer-events-none mt-2 flex items-center gap-2 rounded-xl bg-white/90 px-2.5 py-1.5 text-[11px] font-semibold text-sage-600 ring-1 ring-sage-200">
+                          <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-sage-600" />
+                          <span>
+                            לחצו עכשיו על שולחן מודגש בירוק במפה לשיבוץ{" "}
+                            <span className="hidden sm:inline" aria-hidden="true">←</span>
+                          </span>
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {panelTab === "table" && (
+          <div className="space-y-3">
+            {!selectedTable ? (
+              <p className="rounded-2xl bg-slate-50 px-4 py-8 text-center text-xs text-slate-500">
+                לחצו על שולחן במפה כדי לראות מי יושב בו ולבצע שינויים.
+              </p>
+            ) : (() => {
+              const t = selectedTable;
+              const cap = tableCapacity(t.type);
+              const used = seatsUsed(t);
+              const left = cap - used;
+              const st = tableStatus(t);
+              const tNum = extractTableNumber(t.name);
+              const tAudit = tNum != null ? seatingParityView?.tableAuditByNum?.get(tNum) : null;
+
+              return (
+                <>
+                  <div className="rounded-2xl border border-linen-300 bg-linen-50/70 p-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <h3 className="truncate font-display text-lg font-bold text-slate-800">{t.name}</h3>
+                        {t.subtitle && (
+                          <p className="truncate text-xs font-semibold text-gold-700">{t.subtitle}</p>
+                        )}
+                      </div>
+                      <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold tabular-nums ${STATUS_STYLE[st].chip}`}>
+                        {used}/{cap}
+                      </span>
+                    </div>
+                    <div className="mt-2.5 h-2 overflow-hidden rounded-full bg-white ring-1 ring-linen-200">
+                      <div
+                        className={`h-full rounded-full transition-all ${
+                          st === "over" ? "bg-rose-500" : st === "full" ? "bg-sage-500" : "bg-gold-500"
+                        }`}
+                        style={{ width: `${Math.min(100, (used / Math.max(1, cap)) * 100)}%` }}
+                      />
+                    </div>
+                    {tAudit && !tAudit.exactMatch && seatingParityView?.signatureMatches && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenAuditForTable?.(tNum)}
+                        className="mt-2 inline-flex min-h-9 items-center gap-1 rounded-full bg-rose-50 px-2.5 py-1 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-200 transition hover:bg-rose-100"
+                      >
+                        <AlertTriangle size={12} />
+                        {tAudit.issueCount === 1 ? "פער אחד ב־iPlan" : `${tAudit.issueCount} פערים ב־iPlan`}
+                      </button>
+                    )}
+                  </div>
+
+                  {canEdit && (
+                    <button
+                      type="button"
+                      disabled={left <= 0}
+                      onClick={() => {
+                        setAddToTableOpen((v) => !v);
+                        setAddSearch("");
+                        setAddCat("all");
+                      }}
+                      className="btn-secondary min-h-11 w-full justify-center text-xs sm:min-h-9"
+                    >
+                      <Plus size={14} />
+                      {left <= 0 ? "השולחן מלא" : "הוסף רשומה לשולחן"}
+                    </button>
+                  )}
+
+                  {addToTableOpen && canEdit && (
+                    <div className="space-y-2 rounded-2xl border border-gold-200 bg-gold-50/40 p-2.5">
+                      <div className="space-y-1.5">
+                        <input
+                          value={addSearch}
+                          onChange={(e) => setAddSearch(e.target.value)}
+                          placeholder="חיפוש ממתינים להוספה…"
+                          aria-label="חיפוש ממתינים להוספה"
+                          className="min-h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-gold-400"
+                        />
+                        {allCategories.length > 0 && (
+                          <select
+                            value={addCat}
+                            onChange={(e) => setAddCat(e.target.value)}
+                            aria-label="סינון ממתינים להוספה לפי קטגוריה"
+                            className="filter-select min-h-10 w-full text-xs"
+                          >
+                            <option value="all">כל הקטגוריות</option>
+                            {allCategories.map((c) => {
+                              const seats = waitingSeatsByCategory.get(c) || 0;
+                              return (
+                                <option key={c} value={c}>
+                                  {seats > 0 ? `${c} (${seats})` : c}
+                                </option>
+                              );
+                            })}
+                          </select>
+                        )}
+                      </div>
+                      <ul className="max-h-52 space-y-1 overflow-y-auto">
+                        {quickAddList.length === 0 ? (
+                          <li className="py-2 text-center text-xs text-slate-500">אין ממתינים זמינים</li>
+                        ) : (
+                          quickAddList.map(({ g, fits }) => (
+                            <li key={g.id} className="flex items-center justify-between gap-2 rounded-xl bg-white px-2.5 py-2 text-xs">
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-medium text-slate-700">
+                                  {g.name} <span className="text-slate-400">({guestSeats(g)})</span>
+                                </p>
+                                {g.category && (
+                                  <p className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
+                                    <span
+                                      className="h-2 w-2 shrink-0 rounded-full"
+                                      style={{ backgroundColor: categoryColorMap[g.category] || "#cbd5e1" }}
+                                    />
+                                    <span className="truncate">{g.category}</span>
+                                  </p>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                disabled={!fits}
+                                onClick={() => {
+                                  handleAssignWithUndo(t.id, g.id);
+                                  if (used + guestSeats(g) >= cap) {
+                                    setAddToTableOpen(false);
+                                  }
+                                }}
+                                className="min-h-10 shrink-0 rounded-lg bg-sage-600 px-3 font-bold text-white transition hover:bg-sage-500 disabled:opacity-40 sm:min-h-8 sm:px-2.5"
+                              >
+                                {fits ? "שבץ" : "אין מקום"}
+                              </button>
+                            </li>
+                          ))
+                        )}
+                      </ul>
+                    </div>
+                  )}
+
+                  <ul className="space-y-1.5">
+                    {(t.guestIds || []).length === 0 ? (
+                      <li className="rounded-2xl bg-slate-50 px-3 py-5 text-center text-xs text-slate-400">
+                        השולחן ריק כרגע.
+                      </li>
+                    ) : (
+                      (t.guestIds || []).map((gid) => {
+                        const g = guestById[gid];
+                        if (!g) return null;
+                        const notConfirmed = g.rsvp !== "confirmed";
+                        return (
+                          <li
+                            key={gid}
+                            className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-sm ${
+                              notConfirmed ? "bg-amber-50 ring-1 ring-amber-200" : "bg-slate-50"
+                            }`}
+                          >
+                            <div className="min-w-0 flex-1">
+                              <p className={`truncate font-medium ${notConfirmed ? "text-slate-400 line-through" : "text-slate-800"}`}>
+                                {g.name}{" "}
+                                <span className="text-xs text-slate-400">({guestSeats(g)})</span>
+                              </p>
+                              {g.category && (
+                                <p className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
+                                  <span
+                                    className="h-2 w-2 rounded-full"
+                                    style={{ backgroundColor: categoryColorMap[g.category] || "#cbd5e1" }}
+                                  />
+                                  <span className="truncate">{g.category}</span>
+                                </p>
+                              )}
+                            </div>
+                            {canEdit && (
+                              <div className="flex shrink-0 items-center gap-1">
+                                {!notConfirmed && tables.length > 1 && (
+                                  <SeatingMoveMenu
+                                    guestName={g.name}
+                                    requiredSeats={guestSeats(g)}
+                                    currentTableId={t.id}
+                                    tables={tables}
+                                    tableCapacity={tableCapacity}
+                                    seatsUsed={seatsUsed}
+                                    onSelect={(targetId) => moveGuest(t.id, targetId, gid)}
+                                  />
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => unassign(t.id, gid)}
+                                  aria-label={`הסרת ${g.name} מהשולחן`}
+                                  className="grid h-9 w-9 shrink-0 place-items-center rounded-lg text-slate-400 transition hover:bg-rose-50 hover:text-rose-600"
+                                >
+                                  <X size={15} />
+                                </button>
+                              </div>
+                            )}
+                          </li>
+                        );
+                      })
+                    )}
+                  </ul>
+                </>
+              );
+            })()}
+          </div>
+        )}
+
+      </div>
+    </div>
+  );
+
+  // --- Mobile bottom sheet peek label ---
+  const peekTitle = activeAssignGuest
+    ? `מצב שיבוץ: לחצו על שולחן (${activeAssignGuest.name})`
+    : selectedTable && panelTab === "table"
+    ? `${selectedTable.name} · ${seatsUsed(selectedTable)}/${tableCapacity(selectedTable.type)}`
+    : editMode
+    ? "עריכת סקיצה"
+    : `ממתינים לשיבוץ · ${waitingGuests.length} רשומות`;
+
+  return (
+    <div ref={workspaceRef} className="space-y-3">
+      {/* Top toolbar row above map */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {canEdit && (
+            <button
+              type="button"
+              onClick={handleToggleEdit}
+              className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold shadow-2xs transition sm:min-h-9 ${
+                editMode
+                  ? "border-gold-500 bg-gold-500 text-white"
+                  : "border-linen-300 bg-white text-slate-700 hover:border-gold-400"
+              }`}
+            >
+              <Pencil size={14} />
+              {editMode ? "סיום עריכה" : "עריכת סקיצה"}
+            </button>
+          )}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="hidden text-[11px] font-semibold text-slate-500 sm:inline">
+              צביעת כיסאות:
+            </span>
+            <div className="inline-flex rounded-xl bg-linen-100 p-1 ring-1 ring-linen-200">
+              <button
+                type="button"
+                title="צובע כיסאות ומסגרת לפי מצב תפוסת השולחן (ריק / חלקי / מלא / חריגה)"
+                onClick={() => {
+                  setColorBy("occupancy");
+                  setActiveGroupFilter(null);
+                }}
+                className={`inline-flex min-h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition sm:min-h-7 ${
+                  colorBy === "occupancy" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500"
+                }`}
+              >
+                <Armchair size={13} /> תפוסה
+              </button>
+              <button
+                type="button"
+                title="צובע כיסאות לפי קטגוריית המוזמן (משפחה, חברים וכו׳) ומאפשר סינון לפי קטגוריה"
+                onClick={() => setColorBy("group")}
+                className={`inline-flex min-h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-semibold transition sm:min-h-7 ${
+                  colorBy === "group" ? "bg-white text-slate-900 shadow-2xs" : "text-slate-500"
+                }`}
+              >
+                <Palette size={13} /> קטגוריות
+              </button>
+            </div>
+          </div>
+          {editMode && (
+            <span className="hidden items-center rounded-full bg-gold-50 px-2.5 py-1 text-[11px] font-semibold text-gold-700 ring-1 ring-gold-200 lg:inline-flex">
+              גררו שולחנות ואלמנטים · חיצים לדיוק
+            </span>
+          )}
+          {isAdmin && !hallLayout?.enabled && (
+            <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
+              תצוגת אדמין (הדגל כבוי לשותפים)
+            </span>
+          )}
+        </div>
+
+        {unplacedTables.length > 0 && !editMode && (
+          <button
+            type="button"
+            onClick={() => {
+              if (canEdit) {
+                setEditMode(true);
+                setEditSubTab("elements");
+                if (isMobileViewport) setSheetOpen(true);
+              }
+            }}
+            className="inline-flex min-h-9 items-center gap-1 rounded-full bg-amber-50 px-3 py-1 text-xs font-semibold text-amber-800 ring-1 ring-amber-200"
+          >
+            <AlertTriangle size={13} />
+            {unplacedTables.length} שולחנות עוד לא מוקמו
+          </button>
+        )}
+      </div>
+
+      {/* Main workspace: side panel (desktop) + SVG map */}
+      <div className="lg:grid lg:grid-cols-[356px_minmax(0,1fr)] lg:gap-4">
+        {/* Desktop side panel */}
+        {!isMobileViewport && (
+          <aside className="flex h-[620px] flex-col overflow-hidden rounded-3xl border border-slate-200/80 bg-white/90 shadow-sm">
+            {panelBody}
+          </aside>
+        )}
+
+        {/* Map container */}
+        <div
+          ref={mapWrapRef}
+          className="relative h-[min(66vh,calc(100vw*0.95+80px))] min-h-[380px] overflow-hidden rounded-3xl shadow-inner ring-1 ring-slate-200 lg:h-[620px]"
+          style={{
+            touchAction: "none",
+            background: "radial-gradient(120% 90% at 50% 40%, #fbfaf7, #efebe3)",
+          }}
+        >
+          <div
+            className="absolute inset-0 transition-transform duration-500"
+            style={{
+              transformOrigin: "50% 62%",
+              transform: tilt ? "perspective(1500px) rotateX(34deg) scale(0.94)" : "none",
+            }}
+          >
+            <svg
+              ref={svgRef}
+              viewBox={`${vb.x} ${vb.y} ${vb.w} ${vb.h}`}
+              role="application"
+              aria-label="מפת האולם"
+              onPointerDown={onSvgPointerDown}
+              onPointerMove={onSvgPointerMove}
+              onPointerUp={onSvgPointerUp}
+              onPointerCancel={onSvgPointerUp}
+              className="block h-full w-full select-none"
+            >
+              <defs>
+                <pattern id="hm-tiles" width="22" height="22" patternUnits="userSpaceOnUse">
+                  <rect width="22" height="22" fill="#4a4d53" />
+                  <path d="M22 0H0V22" fill="none" stroke="#3d4045" strokeWidth="1" />
+                </pattern>
+                <pattern id="hm-planks" width="10" height="64" patternUnits="userSpaceOnUse">
+                  <rect width="10" height="64" fill="#d8b281" />
+                  <path d="M9.6 0V64" stroke="#c49d6a" strokeWidth="0.7" />
+                  <path d="M0 41H10" stroke="#c49d6a" strokeWidth="0.5" />
+                </pattern>
+                <pattern id="hm-paving" width="44" height="44" patternUnits="userSpaceOnUse">
+                  <rect width="44" height="44" fill="#e6e1d7" />
+                  <path d="M44 0H0V44" fill="none" stroke="#dbd5c9" strokeWidth="1" />
+                </pattern>
+                <pattern id="hm-editGrid" width="12" height="12" patternUnits="userSpaceOnUse">
+                  <path d="M12 0H0V12" fill="none" stroke="rgba(255,255,255,0.14)" strokeWidth="0.6" />
+                </pattern>
+                <linearGradient id="hm-woodTop" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stopColor="#cf975c" />
+                  <stop offset="1" stopColor="#a4693a" />
+                </linearGradient>
+                <radialGradient id="hm-woodRound" cx="0.4" cy="0.35" r="0.75">
+                  <stop offset="0" stopColor="#d9a56b" />
+                  <stop offset="1" stopColor="#a66a38" />
+                </radialGradient>
+                <linearGradient id="hm-lightWood" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stopColor="#e6c592" />
+                  <stop offset="1" stopColor="#cfa56c" />
+                </linearGradient>
+                <linearGradient id="hm-linenTop" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0" stopColor="#ffffff" />
+                  <stop offset="1" stopColor="#f3eee4" />
+                </linearGradient>
+                <radialGradient id="hm-leaf" cx="0.5" cy="0.2" r="0.9">
+                  <stop offset="0" stopColor="#9ccc65" />
+                  <stop offset="1" stopColor="#4f8a35" />
+                </radialGradient>
+                <filter id="hm-shadow" x="-40%" y="-40%" width="180%" height="180%">
+                  <feDropShadow dx="1.4" dy="2.4" stdDeviation="1.8" floodColor="#000" floodOpacity="0.45" />
+                </filter>
+                <filter id="hm-softShadow" x="-40%" y="-40%" width="180%" height="180%">
+                  <feDropShadow dx="1" dy="1.6" stdDeviation="1.4" floodColor="#000" floodOpacity="0.26" />
+                </filter>
+              </defs>
+
+              {/* Hall architecture */}
+              <rect x="-400" y="-300" width="1700" height="1500" fill="url(#hm-paving)" />
+              <rect x="30" y="150" width="78" height="630" fill="#d4dfc6" />
+              <rect x="758" y="150" width="70" height="630" fill="#d4dfc6" />
+              <rect x="104" y="179" width="658" height="508" rx="2" fill="#1d1f23" />
+              <rect x="108" y="183" width="650" height="500" fill="url(#hm-tiles)" />
+              <path d="M598 196H752V660H702V598H598Z" fill="url(#hm-planks)" />
+              <path d="M598 196V598" stroke="rgba(0,0,0,0.35)" strokeWidth="2" />
+              <rect x="584" y="232" width="14" height="98" fill="url(#hm-lightWood)" />
+              <rect x="584" y="440" width="14" height="140" fill="url(#hm-lightWood)" />
+              <line x1="603" y1="199.5" x2="748" y2="199.5" stroke="#fbf7ef" strokeWidth="3" strokeDasharray="1.6 2.4" />
+              <rect x="752" y="205" width="5" height="370" fill="#dfe6ec" />
+              {COLUMNS_X.map((cx) => (
+                <rect key={cx} x={cx - 4} y="179" width="8" height="7" rx="1" fill="#16181b" />
+              ))}
+              {[0, 1, 2, 3, 4, 5].map((i) => (
+                <rect
+                  key={i}
+                  x="114"
+                  y={352 + i * 38}
+                  width="22"
+                  height="34"
+                  rx="2"
+                  fill="url(#hm-lightWood)"
+                  stroke="#b88c55"
+                  strokeWidth="0.8"
+                  filter="url(#hm-softShadow)"
+                />
+              ))}
+              <text x="125" y="466" transform="rotate(90 125 466)" textAnchor="middle" fontSize="7" fontWeight="700" fill="#7a5530" fontFamily="Heebo">
+                עמדות אוכל
+              </text>
+              <rect x="132" y="594" width="38" height="44" fill="none" stroke="#e3c493" strokeWidth="3" />
+              <rect x="220" y="671" width="290" height="11" rx="3" fill="#191919" />
+              <rect x="108" y="687" width="600" height="86" fill="#d2cdc3" />
+              <rect x="212" y="724" width="200" height="34" rx="2" fill="#f6f4ef" stroke="#e3dfd6" />
+              <Steps x={702} y={662} w={54} h={106} n={9} fill="#9b6237" line="#7a4a27" />
+              <text x="729" y="722" textAnchor="middle" fontSize="9" fontWeight="800" fill="#fff" fontFamily="Heebo">כניסה</text>
+              <path d="M729 703l-4 5h8z" fill="#fff" />
+              <Steps x={82} y={520} w={22} h={80} n={8} fill="#cbc6bc" line="#a9a398" />
+              <text x="70" y="560" transform="rotate(90 70 560)" textAnchor="middle" fontSize="7" fontWeight="700" fill="#6b665d" fontFamily="Heebo">מדרגות</text>
+              <text x="676" y="626" textAnchor="middle" fontSize="7" fontWeight="700" fill="#8a6237" fontFamily="Heebo" opacity="0.8">דק עץ</text>
+              {PALM_COORDS.map(([px, py, ps], idx) => (
+                <Palm key={idx} x={px} y={py} s={ps} />
+              ))}
+
+              {/* Optional sketch underlay */}
+              {hallLayout?.backgroundUrl && (
+                <image
+                  href={hallLayout.backgroundUrl}
+                  x="0"
+                  y="0"
+                  width={HALL_WORLD.width}
+                  height={HALL_WORLD.height}
+                  opacity={hallLayout.backgroundOpacity ?? 0.55}
+                  preserveAspectRatio="none"
+                />
+              )}
+
+              {/* Edit mode grid */}
+              {editMode && <rect x="108" y="183" width="650" height="500" fill="url(#hm-editGrid)" />}
+
+              {/* Decor elements */}
+              {(hallLayout?.decor || []).map((d) => {
+                const dx = editDragOffset?.kind === "decor" && editDragOffset.id === d.id ? editDragOffset.x : d.x;
+                const dy = editDragOffset?.kind === "decor" && editDragOffset.id === d.id ? editDragOffset.y : d.y;
+                const isSel = editMode && selectedDecorId === d.id;
+                return (
+                  <g
+                    key={d.id}
+                    data-decor-id={d.id}
+                    transform={`translate(${dx} ${dy})`}
+                    style={{ cursor: editMode && canEdit ? "move" : "default" }}
+                  >
+                    <g transform={`rotate(${d.rot || 0})`}>
+                      {d.kind === "bar" ? (
+                        <>
+                          <rect x={-d.w / 2} y={-d.h / 2} width={d.w} height={d.h} rx="3" fill="url(#hm-lightWood)" stroke="#a87a45" filter="url(#hm-shadow)" />
+                          <rect x={-d.w / 2 + 9} y={-d.h / 2 + 9} width={d.w - 18} height={d.h - 18} rx="2" fill="#5a5d63" />
+                          <rect x={-d.w / 2 - 1} y="-12" width="11" height="24" fill="url(#hm-tiles)" />
+                        </>
+                      ) : d.kind === "dance" ? (
+                        <rect
+                          x={-d.w / 2}
+                          y={-d.h / 2}
+                          width={d.w}
+                          height={d.h}
+                          rx="4"
+                          fill="rgba(255,255,255,0.08)"
+                          stroke="rgba(255,255,255,0.55)"
+                          strokeWidth="1.2"
+                          strokeDasharray="4 3"
+                        />
+                      ) : (
+                        <rect
+                          x={-d.w / 2}
+                          y={-d.h / 2}
+                          width={d.w}
+                          height={d.h}
+                          rx="2.5"
+                          fill={d.kind === "stage" ? "#3b3330" : d.kind === "chuppah" ? "#f8f5ee" : "#c48a52"}
+                          stroke="#e8c999"
+                          strokeWidth="2.2"
+                          filter="url(#hm-shadow)"
+                        />
+                      )}
+                      {isSel && (
+                        <rect
+                          x={-d.w / 2 - 5}
+                          y={-d.h / 2 - 5}
+                          width={d.w + 10}
+                          height={d.h + 10}
+                          rx="6"
+                          fill="none"
+                          stroke="#e8d4ab"
+                          strokeWidth="2"
+                          strokeDasharray="4 3"
+                        />
+                      )}
+                    </g>
+                    <text y="3" textAnchor="middle" fontFamily="Heebo" fontWeight="800" fontSize={d.kind === "bar" ? 10 : 8} fill={d.kind === "chuppah" ? "#8f7136" : "#fff"}>
+                      {d.label}
+                    </text>
+                  </g>
+                );
+              })}
+
+              {/* Placed tables */}
+              {placedTables.map((t) => {
+                const tx = editDragOffset?.kind === "table" && editDragOffset.id === t.id ? editDragOffset.x : Number(t.x);
+                const ty = editDragOffset?.kind === "table" && editDragOffset.id === t.id ? editDragOffset.y : Number(t.y);
+                const shape = normalizeTableShape(t.shape, t.type);
+                const finish = normalizeTableFinish(t.finish);
+                const rot = normalizeTableRotation(t.rotation);
+                const cap = tableCapacity(t.type);
+                const used = seatsUsed(t);
+                const st = tableStatus(t);
+                const slots = getChairSlots(shape, cap);
+                const owners = [];
+                for (const gid of t.guestIds || []) {
+                  const g = guestById[gid];
+                  if (!g) continue;
+                  const count = guestSeats(g);
+                  for (let i = 0; i < count; i++) owners.push(g);
+                }
+
+                const isSelected = selectedTableId === t.id;
+                const isHighlighted = highlightTableId === t.id;
+                const isDragOver = dragState?.overTableId === t.id;
+                const fitsActive = activeGuestForFit ? tableFitsGuest(t, activeGuestForFit) : false;
+                const isGroupFilterActive = colorBy === "group" && activeGroupFilter != null && !activeGuestForFit && !editMode;
+                const matchesGroupFilter = isGroupFilterActive
+                  ? owners.some((o) => o.category === activeGroupFilter)
+                  : true;
+                const dimmed = (Boolean(activeGuestForFit) && !fitsActive && !isDragOver) || (isGroupFilterActive && !matchesGroupFilter);
+                let dominantGroupColor = null;
+                if (colorBy === "group" && owners.length > 0) {
+                  const counts = new Map();
+                  for (const o of owners) {
+                    if (!o.category) continue;
+                    counts.set(o.category, (counts.get(o.category) || 0) + 1);
+                  }
+                  let bestCat = null;
+                  let bestCount = 0;
+                  for (const [cat, c] of counts.entries()) {
+                    if (c > bestCount) {
+                      bestCat = cat;
+                      bestCount = c;
+                    }
+                  }
+                  if (bestCat) dominantGroupColor = categoryColorMap[bestCat] || null;
+                }
+                const outerRingStroke =
+                  colorBy === "group" && owners.length > 0
+                    ? isGroupFilterActive && matchesGroupFilter
+                      ? categoryColorMap[activeGroupFilter] || dominantGroupColor || STATUS_STYLE[st].ring
+                      : dominantGroupColor || STATUS_STYLE[st].ring
+                    : STATUS_STYLE[st].ring;
+                const outerRingWidth = isGroupFilterActive && matchesGroupFilter ? 2.6 : 1.7;
+                const tNum = extractTableNumber(t.name);
+                const hasIplanDrift = Boolean(
+                  tNum != null &&
+                    seatingParityView?.signatureMatches &&
+                    seatingParityView?.tableAuditByNum?.get(tNum)?.exactMatch === false
+                );
+
+                const topFill =
+                  finish === "wood"
+                    ? shape === "round"
+                      ? "url(#hm-woodRound)"
+                      : "url(#hm-woodTop)"
+                    : "url(#hm-linenTop)";
+                const edgeStroke = finish === "wood" ? "#7f4f26" : "#e2d8c6";
+                const numColor = finish === "wood" ? "#fffaf0" : "#334155";
+                const occColor = finish === "wood" ? "rgba(255,250,240,0.88)" : STATUS_STYLE[st].text;
+                const def = TABLE_SHAPES[shape] || TABLE_SHAPES.square;
+
+                return (
+                  <g
+                    key={t.id}
+                    data-table-id={t.id}
+                    transform={`translate(${tx} ${ty})`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${t.name}, ${used} מתוך ${cap} מקומות`}
+                    onClick={() => onTableClick(t)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        onTableClick(t);
+                      }
+                    }}
+                    onPointerEnter={(e) => {
+                      if (e.pointerType !== "mouse" || editMode) return;
+                      const names = (t.guestIds || []).map((gid) => guestById[gid]?.name).filter(Boolean);
+                      setHoverTip({
+                        x: e.clientX,
+                        y: e.clientY,
+                        name: t.name,
+                        subtitle: t.subtitle,
+                        occ: `${used}/${cap}`,
+                        names,
+                      });
+                    }}
+                    onPointerMove={(e) => {
+                      if (e.pointerType !== "mouse" || !hoverTip) return;
+                      setHoverTip((prev) => (prev ? { ...prev, x: e.clientX, y: e.clientY } : null));
+                    }}
+                    onPointerLeave={() => setHoverTip(null)}
+                    style={{
+                      cursor: editMode && canEdit ? "move" : "pointer",
+                      opacity: dimmed ? 0.28 : 1,
+                      transition: "opacity 0.2s ease",
+                    }}
+                  >
+                    <g transform={`rotate(${rot})`}>
+                      {activeGuestForFit && fitsActive && !isDragOver &&
+                        tableSvgShape(shape, 10, {
+                          fill: "rgba(163,177,138,0.22)",
+                          stroke: "#6f8055",
+                          strokeWidth: 1.8,
+                          strokeDasharray: "3 2.5",
+                        })}
+                      {isDragOver &&
+                        tableSvgShape(shape, 10, {
+                          fill: fitsActive ? "rgba(163,177,138,0.36)" : "rgba(244,63,94,0.24)",
+                          stroke: fitsActive ? "#586843" : "#e11d48",
+                          strokeWidth: 2.4,
+                        })}
+                      {(isSelected || isHighlighted) &&
+                        tableSvgShape(shape, 9, {
+                          fill: isHighlighted ? "rgba(125,211,252,0.22)" : "rgba(201,168,106,0.2)",
+                          stroke: isHighlighted ? "#0284c7" : "#c9a86a",
+                          strokeWidth: 2.4,
+                        })}
+
+                      <g filter="url(#hm-softShadow)">
+                        {slots.map(([cx, cy, ca], idx) => {
+                          const owner = owners[idx];
+                          let fill = "#2a2c31";
+                          let stroke = "rgba(255,255,255,0.22)";
+                          if (owner) {
+                            if (colorBy === "group") {
+                              fill = categoryColorMap[owner.category] || "#94a3b8";
+                              stroke = "rgba(0,0,0,0.35)";
+                            } else {
+                              fill = st === "over" ? "#fb7185" : "#ecd8ae";
+                              stroke = st === "over" ? "#9f1239" : "#a57f3f";
+                            }
+                          }
+                          return (
+                            <rect
+                              key={idx}
+                              x="-3.2"
+                              y="-2.8"
+                              width="6.4"
+                              height="5.6"
+                              rx="2"
+                              transform={`translate(${cx.toFixed(2)} ${cy.toFixed(2)}) rotate(${ca})`}
+                              fill={fill}
+                              stroke={stroke}
+                              strokeWidth="0.7"
+                            />
+                          );
+                        })}
+                      </g>
+
+                      {tableSvgShape(shape, 0, {
+                        fill: topFill,
+                        stroke: edgeStroke,
+                        strokeWidth: 0.9,
+                        filter: "url(#hm-shadow)",
+                      })}
+
+                      {st !== "empty" &&
+                        tableSvgShape(shape, 2.2, {
+                          fill: "none",
+                          stroke: outerRingStroke,
+                          strokeWidth: outerRingWidth,
+                        })}
+                    </g>
+
+                    <text
+                      y={shape === "rect" ? -0.5 : -1.5}
+                      textAnchor="middle"
+                      fontFamily="Frank Ruhl Libre"
+                      fontWeight="900"
+                      fontSize={shape === "rect" ? 9.5 : 11}
+                      fill={numColor}
+                    >
+                      {formatTableShortLabel(t)}
+                    </text>
+                    <text
+                      y={shape === "rect" ? 7.5 : 8}
+                      textAnchor="middle"
+                      fontFamily="Heebo"
+                      fontWeight="700"
+                      fontSize="6.2"
+                      fill={occColor}
+                    >
+                      {used}/{cap}
+                    </text>
+
+                    {/* Live iPlan parity warning dot */}
+                    {hasIplanDrift && (
+                      <g transform={`translate(${-(def.w / 2 + 2)} ${-(def.h / 2 + 2)})`}>
+                        <circle r="5" fill="#e11d48" stroke="#fff" strokeWidth="1.2" />
+                        <text y="2.2" textAnchor="middle" fontSize="6.5" fontWeight="900" fill="#fff">
+                          !
+                        </text>
+                      </g>
+                    )}
+                  </g>
+                );
+              })}
+            </svg>
+          </div>
+
+          {/* Empty-state 1-click seed CTA */}
+          {placedTables.length === 0 && canEdit && (isAdmin || isOwner) && (
+            <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-4 py-14 sm:p-4">
+              <div className="pointer-events-auto w-full max-w-sm rounded-3xl border border-linen-300/90 bg-white/95 p-4 text-center shadow-xl backdrop-blur sm:p-5">
+                <span className="mx-auto mb-2.5 grid h-11 w-11 place-items-center rounded-2xl bg-gold-50 text-gold-700 ring-1 ring-gold-200">
+                  <LayoutGrid size={20} />
+                </span>
+                <h3 className="font-display text-base font-bold text-slate-800 sm:text-lg">
+                  עדיין אין שולחנות ממוקמים במפה
+                </h3>
+                <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+                  לחצו כאן כדי לטעון את 36 השולחנות הקיימים ב־<bdi dir="ltr">iPlan</bdi> (5–40, כולל מיקומים, צורות וכיסאות, ללא תת־תיאור, ותוך שמירה מלאה על השיבוצים הקיימים).
+                </p>
+                <div className="mt-3.5 flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSeedOpen(true)}
+                    className="btn-primary min-h-11 w-full justify-center text-xs"
+                  >
+                    <LayoutGrid size={16} />
+                    <span>טען 36 שולחנות מהסקיצה של <bdi dir="ltr">iPlan</bdi></span>
+                  </button>
+                  {unplacedTables.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditMode(true);
+                        setEditSubTab("elements");
+                        if (isMobileViewport) setSheetOpen(true);
+                      }}
+                      className="btn-secondary min-h-11 w-full justify-center text-xs"
+                    >
+                      פתח עריכת סקיצה למיקום ידני
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Search box overlay */}
+          <div className="pointer-events-none absolute inset-x-0 top-0 flex flex-nowrap items-center justify-between gap-2 p-2.5 sm:p-3">
+            <div className="pointer-events-auto relative min-w-0 flex-1 sm:max-w-[260px]">
+              <Search size={14} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="איפה יושב/ת? חיפוש…"
+                aria-label="חיפוש מוזמן או שולחן במפה"
+                className="min-h-10 w-full rounded-xl border border-slate-200 bg-white/95 pr-8 pl-3 text-sm text-slate-800 shadow-sm backdrop-blur outline-none focus:border-gold-400"
+              />
+              {searchResults.length > 0 && (
+                <ul className="absolute inset-x-0 top-full z-30 mt-1.5 max-h-64 overflow-y-auto rounded-2xl border border-slate-200 bg-white p-1.5 shadow-xl">
+                  {searchResults.map((res) => (
+                    <li key={res.id}>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectSearchResult(res)}
+                        className="flex min-h-10 w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-right text-xs hover:bg-gold-50"
+                      >
+                        <span className="truncate font-semibold text-slate-800">{res.label}</span>
+                        <span className="shrink-0 text-[11px] text-slate-500">{res.sub}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+            <div className="pointer-events-auto flex items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setTilt((v) => !v)}
+                aria-label="מבט תלת־ממדי"
+                title="מבט תלת־ממדי"
+                className={`btn-icon h-10 w-10 bg-white/95 ${tilt ? "border-gold-500 bg-gold-50 text-gold-700" : ""}`}
+              >
+                <Box size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                aria-label="הדפסת המפה"
+                title="הדפסת המפה"
+                className="btn-icon hidden h-10 w-10 bg-white/95 sm:inline-grid"
+              >
+                <Printer size={16} />
+              </button>
+              <button
+                type="button"
+                onClick={handleFullscreen}
+                aria-label="מסך מלא"
+                title="מסך מלא"
+                className="btn-icon hidden h-10 w-10 bg-white/95 sm:inline-grid"
+              >
+                <Maximize2 size={16} />
+              </button>
+            </div>
+          </div>
+
+          {/* Active assign banner on map */}
+          {activeAssignGuest && (
+            <div className="absolute inset-x-2.5 top-[58px] z-20 mx-auto flex max-w-md items-center justify-between gap-2 rounded-2xl bg-sage-600 px-3 py-2 text-xs font-semibold text-white shadow-lg ring-1 ring-black/10 sm:inset-x-3 sm:top-16 sm:px-3.5">
+              <span className="flex min-w-0 items-center gap-2 leading-snug">
+                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-200" />
+                <span>
+                  מצב שיבוץ: לחצו על שולחן מודגש בירוק עבור{" "}
+                  <strong className="font-bold">{activeAssignGuest.name}</strong> ({guestSeats(activeAssignGuest)})
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setAssignGuestId(null)}
+                className="min-h-9 shrink-0 rounded-lg bg-white/20 px-3 py-1 font-bold text-white transition hover:bg-white/30"
+              >
+                ביטול
+              </button>
+            </div>
+          )}
+
+          {/* Zoom controls */}
+          <div className="absolute bottom-3 left-3 flex flex-col overflow-hidden rounded-xl bg-white/95 shadow-md ring-1 ring-slate-200 backdrop-blur">
+            <button
+              type="button"
+              onClick={() => zoomBy(0.8)}
+              aria-label="הגדלה"
+              className="grid h-10 w-10 place-items-center text-slate-700 hover:bg-linen-100"
+            >
+              <Plus size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={() => zoomBy(1.25)}
+              aria-label="הקטנה"
+              className="grid h-10 w-10 place-items-center border-y border-slate-100 text-slate-700 hover:bg-linen-100"
+            >
+              <Minus size={16} />
+            </button>
+            <button
+              type="button"
+              onClick={fitAll}
+              aria-label="כל האולם"
+              title="כל האולם"
+              className="grid h-10 w-10 place-items-center text-slate-700 hover:bg-linen-100"
+            >
+              <Scan size={16} />
+            </button>
+          </div>
+
+          {/* Legend / Interactive category filter */}
+          <div className="absolute bottom-3 right-3 max-w-[calc(100%-5.25rem)] rounded-2xl bg-white/95 px-2.5 py-1.5 text-[11px] shadow-md ring-1 ring-slate-200 backdrop-blur">
+            {colorBy === "occupancy" ? (
+              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-medium text-slate-600">
+                <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-slate-300" />ריק</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-gold-400" />חלקי</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-sage-400" />מלא</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-rose-500" />חריגה</span>
+              </div>
+            ) : seatedStatsByCategory.totalSeatedSeats === 0 ? (
+              <p className="max-w-md leading-snug font-medium text-slate-600">
+                צביעת קטגוריות מציגה את צבעי הכיסאות לפי קבוצת המוזמן — ברגע שישובצו מוזמנים יופיעו כאן הצבעים והסינון.
+              </p>
+            ) : (
+              <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-700">
+                <button
+                  type="button"
+                  onClick={() => setActiveGroupFilter(null)}
+                  className={`min-h-8 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition sm:min-h-6 ${
+                    activeGroupFilter == null
+                      ? "bg-slate-800 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  הכל
+                </button>
+                {seatedStatsByCategory.list.map((item) => {
+                  const isActive = activeGroupFilter === item.name;
+                  return (
+                    <button
+                      key={item.name}
+                      type="button"
+                      onClick={() =>
+                        setActiveGroupFilter((prev) => (prev === item.name ? null : item.name))
+                      }
+                      className={`inline-flex min-h-8 items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-semibold transition sm:min-h-6 ${
+                        isActive
+                          ? "bg-slate-900 text-white shadow-2xs ring-2 ring-gold-400"
+                          : "bg-linen-50 text-slate-700 ring-1 ring-slate-200 hover:bg-linen-100"
+                      }`}
+                    >
+                      <span
+                        className="h-2.5 w-2.5 shrink-0 rounded-full"
+                        style={{ backgroundColor: item.color }}
+                      />
+                      <span>{item.name}</span>
+                      {item.seats > 0 && (
+                        <span className="tabular-nums opacity-75">({item.seats})</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Mobile bottom sheet rendered via Portal outside <Card> backdrop-filter */}
+      {isMobileViewport &&
+        createPortal(
+          <>
+            {sheetOpen && (
+              <div
+                className="fixed inset-0 z-40 bg-slate-900/35 backdrop-blur-[1px]"
+                onClick={() => setSheetOpen(false)}
+                aria-hidden="true"
+              />
+            )}
+            <div
+              data-testid="hall-map-mobile-sheet"
+              dir="rtl"
+              className="fixed inset-x-0 z-40 flex flex-col overflow-hidden rounded-t-3xl border-t border-linen-300 bg-white shadow-[0_-12px_36px_-12px_rgba(15,23,42,0.3)] transition-all duration-300"
+              style={{
+                bottom: "calc(3.75rem + env(safe-area-inset-bottom))",
+                maxHeight: sheetOpen ? "70vh" : "58px",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setSheetOpen((v) => !v)}
+                aria-expanded={sheetOpen}
+                className="flex min-h-[58px] w-full shrink-0 items-center justify-between gap-3 px-4 text-right"
+              >
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-xl bg-gold-50 text-gold-700 ring-1 ring-gold-200">
+                    <Users size={16} />
+                  </span>
+                  <span className="truncate text-sm font-bold text-slate-800">{peekTitle}</span>
+                </div>
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-linen-100 text-slate-600">
+                  {sheetOpen ? <ChevronDown size={18} /> : <ChevronUp size={18} />}
+                </span>
+              </button>
+              {sheetOpen && panelBody}
+            </div>
+          </>,
+          document.body
+        )}
+
+      {/* Desktop hover tooltip */}
+      {hoverTip && !isMobileViewport &&
+        createPortal(
+          <div
+            dir="rtl"
+            className="pointer-events-none fixed z-50 w-52 rounded-2xl border border-linen-300 bg-white/95 p-2.5 text-xs shadow-xl backdrop-blur"
+            style={{ left: hoverTip.x + 14, top: hoverTip.y + 14 }}
+          >
+            <div className="flex items-center justify-between gap-2 font-bold text-slate-800">
+              <span className="truncate">{hoverTip.name}</span>
+              <span className="shrink-0 text-[11px] text-slate-500 tabular-nums">{hoverTip.occ}</span>
+            </div>
+            {hoverTip.subtitle && <p className="text-[11px] font-semibold text-gold-700">{hoverTip.subtitle}</p>}
+            {hoverTip.names.length > 0 ? (
+              <p className="mt-1 line-clamp-4 text-[11px] leading-relaxed text-slate-600">
+                {hoverTip.names.join(" · ")}
+              </p>
+            ) : (
+              <p className="mt-1 text-[11px] text-slate-400">שולחן ריק</p>
+            )}
+          </div>,
+          document.body
+        )}
+
+      {/* Desktop drag ghost */}
+      {draggingGuest && dragState &&
+        createPortal(
+          <div
+            dir="rtl"
+            className="pointer-events-none fixed z-50 -translate-x-1/2 -translate-y-full rounded-xl border border-gold-400 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 shadow-xl"
+            style={{ left: dragState.x, top: dragState.y - 10 }}
+          >
+            {draggingGuest.name} ({guestSeats(draggingGuest)})
+          </div>,
+          document.body
+        )}
+
+      <HallMapSeedModal
+        open={seedOpen}
+        plan={seedPlan}
+        onConfirm={confirmApplySeed}
+        onClose={() => setSeedOpen(false)}
+      />
+    </div>
+  );
+}

@@ -85,6 +85,7 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Info,
+  LayoutGrid,
 } from "lucide-react";
 import { SEED_GUESTS, GUEST_CATEGORIES } from "./data/guestsData";
 import { SEED_TABLES, SEED_VENDORS, SEED_BUDGET, CHECKLIST_TEMPLATE, CHECKLIST_CATEGORIES } from "./data/seedData";
@@ -167,7 +168,8 @@ import { IplanSeatingPushModal } from "./components/IplanSeatingPushModal.jsx";
 import { IplanSeatingAuditModal } from "./components/IplanSeatingAuditModal.jsx";
 import SeatingMoveMenu from "./components/SeatingMoveMenu.jsx";
 import HallMap from "./components/HallMap.jsx";
-import { compareTablesByOrder, normalizeHallLayout } from "./lib/hallLayout.js";
+import { HallMapSeedModal } from "./components/HallMapSeedModal.jsx";
+import { compareTablesByOrder, normalizeHallLayout, planIplanHallSeed } from "./lib/hallLayout.js";
 import { pushSeatingViaExtension, verifySeatingViaExtension } from "./lib/iplanSeatingBridge.js";
 import { computeSeatingSignature, extractTableNumber } from "./lib/iplanSeatingPush.js";
 import { buildIplanManagedRsvpMap, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
@@ -6077,6 +6079,7 @@ function Seating({
   const [iplanPushOpen, setIplanPushOpen] = useState(false);
   const [iplanAuditOpen, setIplanAuditOpen] = useState(false);
   const [iplanAuditTableNum, setIplanAuditTableNum] = useState(null);
+  const [cardsSeedOpen, setCardsSeedOpen] = useState(false);
   const [editingTableId, setEditingTableId] = useState(null);
   const [editingTableName, setEditingTableName] = useState("");
   const [editingTableSubtitle, setEditingTableSubtitle] = useState("");
@@ -6096,6 +6099,34 @@ function Seating({
     () => [...tables].sort(compareTablesByOrder),
     [tables]
   );
+  const hasPlacedMapTables = useMemo(
+    () =>
+      tables.some(
+        (t) => t.x != null && t.y != null && Number.isFinite(Number(t.x)) && Number.isFinite(Number(t.y))
+      ),
+    [tables]
+  );
+  const cardsSeedPlan = useMemo(
+    () => (cardsSeedOpen ? planIplanHallSeed({ tables, guests }) : null),
+    [cardsSeedOpen, tables, guests]
+  );
+  const confirmCardsSeed = () => {
+    if (!cardsSeedPlan) return;
+    setTables(cardsSeedPlan.nextTables);
+    onUpdateHallLayout?.((prev) => ({
+      ...prev,
+      enabled: true,
+      decor: prev.decor?.length ? prev.decor : cardsSeedPlan.nextDecor,
+      meta: {
+        seededFrom: "iplan-sketch-284821",
+        updatedAt: new Date().toISOString(),
+      },
+    }));
+    setCardsSeedOpen(false);
+    notify?.(`נטענו ${cardsSeedPlan.updatedCount + cardsSeedPlan.createdCount} שולחנות למפת האולם ✓`, {
+      tone: "success",
+    });
+  };
   const unassigned = useMemo(
     () => guests.filter((g) => g.rsvp === "confirmed" && !assignedIds.has(g.id)),
     [guests, assignedIds]
@@ -6311,16 +6342,16 @@ function Seating({
             <input
               value={newTable.name}
               onChange={(e) => setNewTable({ ...newTable, name: e.target.value })}
-              placeholder="שם (שולחן 5)"
-              aria-label="שם השולחן החדש"
-              className="min-h-11 min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base outline-none focus:border-gold-400 sm:pointer-fine:min-h-0 sm:w-44 sm:pointer-fine:text-sm"
+              placeholder="תיאור (שולחן 5)"
+              aria-label="תיאור השולחן החדש"
+              className="col-span-2 min-h-11 min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base outline-none focus:border-gold-400 sm:w-44 sm:pointer-fine:min-h-0 sm:pointer-fine:text-sm"
             />
             <input
               value={newTable.subtitle}
               onChange={(e) => setNewTable({ ...newTable, subtitle: e.target.value })}
-              placeholder="תת־תיאור (חברים)"
-              aria-label="תת־תיאור השולחן החדש"
-              className="min-h-11 min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base outline-none focus:border-gold-400 sm:pointer-fine:min-h-0 sm:w-44 sm:pointer-fine:text-sm"
+              placeholder="תת תיאור (משפחה גרעינית)"
+              aria-label="תת תיאור השולחן החדש"
+              className="col-span-2 min-h-11 min-w-0 rounded-xl border border-slate-200 bg-white px-3 py-2 text-base outline-none focus:border-gold-400 sm:w-60 sm:pointer-fine:min-h-0 sm:pointer-fine:text-sm"
             />
             <select
               value={newTable.type}
@@ -6376,11 +6407,6 @@ function Seating({
               מפת אולם
             </button>
           </div>
-          {isAdmin && !hallLayout?.enabled && effectiveView === "cards" && (
-            <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
-              תצוגת מפת האולם זמינה כרגע לאדמין בלבד
-            </span>
-          )}
         </div>
       )}
 
@@ -6505,47 +6531,83 @@ function Seating({
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:flex-wrap sm:items-center">
-              <button
-                type="button"
-                onClick={() => {
-                  setIplanAuditTableNum(null);
-                  setIplanAuditOpen(true);
-                }}
-                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 sm:min-h-8"
-              >
-                <CheckCircle2 size={13} className={hasDrift && sigMatches ? "text-rose-600" : "text-emerald-600"} />
-                {hasDrift && sigMatches ? `צפה בפערים (${totalIssues})` : "דוח התאמה"}
-              </button>
-              {onVerifySeatingNow && (
+              <div className="group relative">
                 <button
                   type="button"
-                  onClick={onVerifySeatingNow}
-                  disabled={syncing || verifying}
-                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-50 sm:min-h-8"
+                  title="מציג השוואה מפורטת של כל שולחן ורשומה אצלנו מול iPlan"
+                  onClick={() => {
+                    setIplanAuditTableNum(null);
+                    setIplanAuditOpen(true);
+                  }}
+                  className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 sm:min-h-8 sm:w-auto"
                 >
-                  <RefreshCw size={13} className={verifying ? "animate-spin" : ""} />
-                  אמת עכשיו
+                  <CheckCircle2 size={13} className={hasDrift && sigMatches ? "text-rose-600" : "text-emerald-600"} />
+                  {hasDrift && sigMatches ? `צפה בפערים (${totalIssues})` : "דוח התאמה"}
                 </button>
+                <span
+                  role="tooltip"
+                  className="pointer-events-none invisible absolute bottom-full right-0 z-30 mb-2 hidden w-56 rounded-xl bg-slate-900/95 px-3 py-2 text-center text-[11px] leading-snug font-medium text-white opacity-0 shadow-lg transition group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 sm:block"
+                >
+                  מציג השוואה מפורטת של כל שולחן ורשומה אצלנו מול <bdi dir="ltr">iPlan</bdi>
+                </span>
+              </div>
+              {onVerifySeatingNow && (
+                <div className="group relative">
+                  <button
+                    type="button"
+                    title="בודק התאמה מול iPlan בלבד — לקריאה בלבד, ללא שינוי נתונים"
+                    onClick={onVerifySeatingNow}
+                    disabled={syncing || verifying}
+                    className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-50 sm:min-h-8 sm:w-auto"
+                  >
+                    <RefreshCw size={13} className={verifying ? "animate-spin" : ""} />
+                    אמת עכשיו
+                  </button>
+                  <span
+                    role="tooltip"
+                    className="pointer-events-none invisible absolute bottom-full left-1/2 z-30 mb-2 hidden w-56 -translate-x-1/2 rounded-xl bg-slate-900/95 px-3 py-2 text-center text-[11px] leading-snug font-medium text-white opacity-0 shadow-lg transition group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 sm:block"
+                  >
+                    בודק התאמה מול <bdi dir="ltr">iPlan</bdi> בלבד — לקריאה בלבד, ללא שינוי נתונים
+                  </span>
+                </div>
               )}
               {onSyncSeatingNow && (
+                <div className="group relative">
+                  <button
+                    type="button"
+                    title="דוחף את סידור ההושבה שלנו ל־iPlan ומבצע אימות אוטומטי"
+                    onClick={onSyncSeatingNow}
+                    disabled={syncing || verifying}
+                    className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-50 sm:min-h-8 sm:w-auto"
+                  >
+                    <Upload size={13} />
+                    סנכרן עכשיו
+                  </button>
+                  <span
+                    role="tooltip"
+                    className="pointer-events-none invisible absolute bottom-full left-1/2 z-30 mb-2 hidden w-56 -translate-x-1/2 rounded-xl bg-slate-900/95 px-3 py-2 text-center text-[11px] leading-snug font-medium text-white opacity-0 shadow-lg transition group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 sm:block"
+                  >
+                    דוחף את סידור ההושבה שלנו ל־<bdi dir="ltr">iPlan</bdi> ומבצע אימות אוטומטי
+                  </span>
+                </div>
+              )}
+              <div className="group relative">
                 <button
                   type="button"
-                  onClick={onSyncSeatingNow}
-                  disabled={syncing || verifying}
-                  className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 disabled:opacity-50 sm:min-h-8"
+                  title="פותח חלון דחיפה ידנית דרך תוסף הדפדפן עם תצוגה מקדימה לפני ביצוע"
+                  onClick={() => setIplanPushOpen(true)}
+                  className="inline-flex min-h-11 w-full items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 sm:min-h-8 sm:w-auto"
                 >
-                  <Upload size={13} />
-                  סנכרן עכשיו
+                  <RefreshCw size={13} />
+                  בדיקה ידנית
                 </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setIplanPushOpen(true)}
-                className="inline-flex min-h-11 items-center justify-center gap-1.5 rounded-xl bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 shadow-2xs ring-1 ring-slate-200 transition hover:bg-slate-50 sm:min-h-8"
-              >
-                <RefreshCw size={13} />
-                בדיקה ידנית
-              </button>
+                <span
+                  role="tooltip"
+                  className="pointer-events-none invisible absolute bottom-full left-0 z-30 mb-2 hidden w-56 rounded-xl bg-slate-900/95 px-3 py-2 text-center text-[11px] leading-snug font-medium text-white opacity-0 shadow-lg transition group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 sm:block"
+                >
+                  פותח חלון דחיפה ידנית דרך תוסף הדפדפן עם תצוגה מקדימה לפני ביצוע
+                </span>
+              </div>
             </div>
           </div>
         );
@@ -6624,6 +6686,35 @@ function Seating({
         </div>
       )}
 
+      {canUseHallMap && canEdit && (isAdmin || isOwner) && !hasPlacedMapTables && (
+        <div
+          data-testid="cards-iplan-seed-banner"
+          className="mb-4 flex flex-col gap-3 rounded-2xl border border-gold-200 bg-gold-50/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+        >
+          <div className="flex min-w-0 items-start gap-2.5">
+            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-white text-gold-700 shadow-2xs ring-1 ring-gold-200">
+              <LayoutGrid size={18} />
+            </span>
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-slate-800">
+                טעינת 36 השולחנות מהסקיצה של <bdi dir="ltr">iPlan</bdi>
+              </p>
+              <p className="mt-0.5 text-xs leading-relaxed text-slate-600">
+                יוצר וממקם את כל 36 השולחנות (5–40) כולל צורות וכיסאות, ללא תת־תיאור ותוך שמירה מלאה על השיבוצים הקיימים.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setCardsSeedOpen(true)}
+            className="btn-primary min-h-11 w-full shrink-0 justify-center px-4 text-xs sm:w-auto"
+          >
+            <LayoutGrid size={15} />
+            <span>טען 36 שולחנות מהסקיצה של <bdi dir="ltr">iPlan</bdi></span>
+          </button>
+        </div>
+      )}
+
       <div data-tour="seating-table-cards" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {sortedTables.map((t) => {
           const cap = tableCapacity(t.type);
@@ -6653,14 +6744,14 @@ function Seating({
                     autoFocus
                     value={editingTableName}
                     onChange={(e) => setEditingTableName(e.target.value)}
-                    placeholder="שם בסקיצה (למשל: שולחן 5)"
+                    placeholder="תיאור (שולחן 5)"
                     aria-label="עריכת שם שולחן"
                     className="min-h-11 w-full rounded-xl border border-gold-300 bg-white px-3 py-1.5 text-base font-semibold text-slate-800 outline-none focus:border-gold-500 focus:ring-2 focus:ring-gold-200 sm:min-h-9 sm:text-sm"
                   />
                   <input
                     value={editingTableSubtitle}
                     onChange={(e) => setEditingTableSubtitle(e.target.value)}
-                    placeholder="תת־תיאור עבורכם (למשל: חברים מהצבא)"
+                    placeholder="תת תיאור (משפחה גרעינית)"
                     aria-label="עריכת תת־תיאור שולחן"
                     className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-base text-slate-700 outline-none focus:border-gold-500 focus:ring-2 focus:ring-gold-200 sm:min-h-9 sm:text-sm"
                   />
@@ -7013,6 +7104,12 @@ function Seating({
         syncing={Boolean(seatingAutoStatus?.syncing)}
         onVerifyNow={onVerifySeatingNow}
         onFixAndSync={onSyncSeatingNow}
+      />
+      <HallMapSeedModal
+        open={cardsSeedOpen}
+        plan={cardsSeedPlan}
+        onConfirm={confirmCardsSeed}
+        onClose={() => setCardsSeedOpen(false)}
       />
     </Card>
   );

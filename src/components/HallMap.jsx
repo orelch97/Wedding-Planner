@@ -1037,7 +1037,7 @@ export default function HallMap({
                       prev.map((x) => (x.id === selectedTable.id ? { ...x, name: e.target.value } : x))
                     )
                   }
-                  placeholder="שם השולחן"
+                  placeholder="תיאור (שולחן 5)"
                   className="min-h-10 w-full rounded-xl border border-slate-200 px-3 text-sm font-semibold outline-none focus:border-gold-400"
                 />
                 <input
@@ -1047,7 +1047,7 @@ export default function HallMap({
                       prev.map((x) => (x.id === selectedTable.id ? { ...x, subtitle: e.target.value } : x))
                     )
                   }
-                  placeholder="תת־תיאור אישי"
+                  placeholder="תת תיאור (משפחה גרעינית)"
                   className="min-h-10 w-full rounded-xl border border-slate-200 px-3 text-sm outline-none focus:border-gold-400"
                 />
                 <div>
@@ -1760,10 +1760,10 @@ export default function HallMap({
             <button
               type="button"
               onClick={handleToggleEdit}
-              className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold shadow-2xs transition sm:min-h-9 ${
+              className={`inline-flex min-h-11 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-1 sm:min-h-9 ${
                 editMode
-                  ? "border-gold-500 bg-gold-500 text-white"
-                  : "border-linen-300 bg-white text-slate-700 hover:border-gold-400"
+                  ? "border-gold-600 bg-gold-500 text-slate-950 shadow-sm shadow-gold-500/25 hover:bg-gold-600 focus-visible:ring-gold-500"
+                  : "border-gold-300 bg-gradient-to-b from-gold-50 to-linen-100 text-gold-700 shadow-xs hover:border-gold-400 hover:from-gold-100 hover:to-gold-50 hover:shadow-sm focus-visible:ring-gold-400"
               }`}
             >
               <Pencil size={14} />
@@ -1803,11 +1803,6 @@ export default function HallMap({
           {editMode && (
             <span className="hidden items-center rounded-full bg-gold-50 px-2.5 py-1 text-[11px] font-semibold text-gold-700 ring-1 ring-gold-200 lg:inline-flex">
               גררו שולחנות ואלמנטים · חיצים לדיוק
-            </span>
-          )}
-          {isAdmin && !hallLayout?.enabled && (
-            <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-1 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-200">
-              תצוגת אדמין (הדגל כבוי לשותפים)
             </span>
           )}
         </div>

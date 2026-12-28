@@ -5253,26 +5253,29 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
 
   function pushToBudget() {
     if (!setBudget || totalCost <= 0) return;
+    const cost = Math.round(totalCost * 100) / 100;
     setBudget((prev) => {
-      const idx = prev.findIndex((b) => b.category === ALCOHOL_BUDGET_CATEGORY);
+      const idx = prev.findIndex((b) => String(b.category || "").trim() === ALCOHOL_BUDGET_CATEGORY);
       if (idx === -1)
         return [
           ...prev,
           {
             id: nextRowId(prev),
             category: ALCOHOL_BUDGET_CATEGORY,
-            expected: totalCost,
-            actual: 0,
+            expected: cost,
+            actual: cost,
             paid: 0,
+            paymentMethod: "",
+            notes: "",
           },
         ];
-      //  סעיף קיים: מתעדכנת רק ההוצאה הצפויה. “בפועל” ו“שולם” הם נתוני
-      //  אמת שהזוג הקליד, ואסור למחשבון לדרוס אותם.
+      //  סעיף קיים: מעדכנים את עלות האלכוהול (expected ו-actual יחד, בהתאם ל-updateCost),
+      //  בלי לדרוס נתוני אמת שכבר הוזנו (“שולם”, אמצעי תשלום והערות).
       const next = [...prev];
-      next[idx] = { ...next[idx], expected: totalCost };
+      next[idx] = { ...next[idx], expected: cost, actual: cost };
       return next;
     });
-    notify(`סעיף “${ALCOHOL_BUDGET_CATEGORY}” עודכן ל-${fmt(totalCost)}`, {
+    notify(`סעיף “${ALCOHOL_BUDGET_CATEGORY}” עודכן ל-${fmt(cost)}`, {
       tone: "success",
     });
   }
@@ -5942,7 +5945,7 @@ function AlcoholCalculator({ drinkers, listedSeats, setBudget, alcohol, setAlcoh
 
         <p className="mt-2 text-[11px] leading-5 text-slate-400">
           העברה לתקציב יוצרת (או מעדכנת) סעיף בשם “{ALCOHOL_BUDGET_CATEGORY}” בשדה
-          “תקציב מתוכנן” בלבד — מה שכבר שילמתם בפועל לא נדרס.
+          “עלות” בלבד — מה שכבר שילמתם (“שולם”) לא נדרס.
         </p>
       </Card>
     </div>

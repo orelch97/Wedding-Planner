@@ -322,7 +322,7 @@ export function appTourSteps({
       { target: '[data-tour="alcohol-totals"]', title: "כמה כבר ברשימה", body: "המד משווה את הליטרים ליעד. משקאות שלא נספרים מוצגים כיחידות." },
       ...(!viewer ? [{ target: '[data-tour="alcohol-add-drink"]', title: "הוספת משקה", body: "הטופס נפתח בלחיצה ונשאר פתוח עד שסוגרים. הוסיפו רק מה שקונים; השדות משתנים לפי סוג האריזה." }] : []),
       { target: '[data-tour="alcohol-shopping-list"]', title: "רשימת הקנייה", body: viewer ? "כל שורה מציגה שם, אריזה, מחיר, כמות ועלות." : "ערכו שם, אריזה, יחידות, מחיר וכמות. בחרו אם המשקה ייספר ביעד הליטרים; הפח מוחק שורה." },
-      ...(canTransferBudget ? [{ target: '[data-tour="alcohol-budget-transfer"]', title: "עלות והעברה לתקציב", body: "העלות כוללת תוספות ומשקאות קלים. ההעברה משנה תקציב מתוכנן בלבד." }] : []),
+      ...(canTransferBudget ? [{ target: '[data-tour="alcohol-budget-transfer"]', title: "עלות והעברה לתקציב", body: "ההעברה מעדכנת את שדה העלות בלבד, בלי לדרוס את מה שכבר שולם." }] : []),
     ],
     seating: [
       { target: '[data-tour="seating-rsvp-rule"]', title: "רק מי שאישרו הגעה", body: "רק אורחים שאישרו הגעה מופיעים בבורר. ממתינים, מתלבטים ומי שסירבו לא יופיעו." },

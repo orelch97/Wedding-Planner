@@ -53,6 +53,13 @@ function OpBadge({ kind }) {
       </span>
     );
   }
+  if (kind === "set_reserve") {
+    return (
+      <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-300">
+        רזרבה
+      </span>
+    );
+  }
   return (
     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-semibold text-rose-700 ring-1 ring-rose-200">
       <Trash2 size={12} /> הסרה
@@ -437,6 +444,9 @@ function IplanSeatingPushModalInner({
                         { label: "ישובצו ב־iPlan", value: plan.stats.assignCount, tone: "bg-emerald-50/80 text-emerald-800 ring-emerald-200" },
                         { label: "יועברו שולחן", value: plan.stats.moveCount, tone: "bg-sky-50/80 text-sky-800 ring-sky-200" },
                         { label: "יוסרו משולחן", value: plan.stats.removeCount, tone: plan.stats.removeCount > 0 ? "bg-rose-50/80 text-rose-800 ring-rose-200" : "bg-slate-50 text-slate-600 ring-slate-200" },
+                        ...(plan.stats.reserveCount > 0
+                          ? [{ label: "עדכוני רזרבה", value: plan.stats.reserveCount, tone: "bg-amber-50/80 text-amber-800 ring-amber-300" }]
+                          : []),
                         { label: "כבר תואמים", value: plan.stats.unchangedCount, tone: "bg-linen-50 text-slate-700 ring-linen-300" },
                       ].map((tile) => (
                         <div key={tile.label} className={`rounded-2xl px-3 py-2.5 ring-1 ${tile.tone}`}>

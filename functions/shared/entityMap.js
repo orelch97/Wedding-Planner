@@ -86,12 +86,26 @@ export const ENTITIES = {
       const x = t.x != null && Number.isFinite(Number(t.x)) ? Math.round(Number(t.x)) : null;
       const y = t.y != null && Number.isFinite(Number(t.y)) ? Math.round(Number(t.y)) : null;
       const finish = t.finish === "wood" ? "wood" : "linen";
+      const uniqueGuestIds = Array.isArray(t.guestIds)
+        ? Array.from(new Set(t.guestIds.map(Number).filter((n) => Number.isFinite(n))))
+        : [];
+      const guestSet = new Set(uniqueGuestIds);
+      const reserveGuestIds = Array.isArray(t.reserveGuestIds)
+        ? Array.from(new Set(t.reserveGuestIds.map(Number).filter((n) => Number.isFinite(n) && guestSet.has(n))))
+        : [];
+      const capNum = Number(t.capacity);
+      const capacity =
+        t.capacity != null && t.capacity !== "" && Number.isInteger(capNum) && capNum >= 2 && capNum <= 48
+          ? capNum
+          : null;
       return {
         id: Number(t.id),
         name: String(t.name ?? ""),
         subtitle: String(t.subtitle ?? ""),
         type,
-        guestIds: Array.isArray(t.guestIds) ? t.guestIds.map(Number) : [],
+        guestIds: uniqueGuestIds,
+        reserveGuestIds,
+        capacity,
         x,
         y,
         rotation,
@@ -113,12 +127,26 @@ export const ENTITIES = {
       const x = r.x != null && Number.isFinite(Number(r.x)) ? Math.round(Number(r.x)) : null;
       const y = r.y != null && Number.isFinite(Number(r.y)) ? Math.round(Number(r.y)) : null;
       const finish = r.finish === "wood" ? "wood" : "linen";
+      const uniqueGuestIds = Array.isArray(r.guestIds)
+        ? Array.from(new Set(r.guestIds.map(Number).filter((n) => Number.isFinite(n))))
+        : [];
+      const guestSet = new Set(uniqueGuestIds);
+      const reserveGuestIds = Array.isArray(r.reserveGuestIds)
+        ? Array.from(new Set(r.reserveGuestIds.map(Number).filter((n) => Number.isFinite(n) && guestSet.has(n))))
+        : [];
+      const capNum = Number(r.capacity);
+      const capacity =
+        r.capacity != null && r.capacity !== "" && Number.isInteger(capNum) && capNum >= 2 && capNum <= 48
+          ? capNum
+          : null;
       return {
         id: Number(r.id),
         name: r.name ?? "",
         subtitle: String(r.subtitle ?? ""),
         type,
-        guestIds: Array.isArray(r.guestIds) ? r.guestIds.map(Number) : [],
+        guestIds: uniqueGuestIds,
+        reserveGuestIds,
+        capacity,
         x,
         y,
         rotation,

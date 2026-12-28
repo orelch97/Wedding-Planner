@@ -25,6 +25,7 @@ import {
   ChevronRight,
   ImagePlus,
   ArrowUpDown,
+  ArrowLeftRight,
   Check,
   X,
   Crown,
@@ -86,6 +87,7 @@ import {
   SlidersHorizontal,
   Info,
   LayoutGrid,
+  Printer,
 } from "lucide-react";
 import { SEED_GUESTS, GUEST_CATEGORIES } from "./data/guestsData";
 import { SEED_TABLES, SEED_VENDORS, SEED_BUDGET, CHECKLIST_TEMPLATE, CHECKLIST_CATEGORIES } from "./data/seedData";
@@ -171,7 +173,9 @@ import SeatingMoveMenu from "./components/SeatingMoveMenu.jsx";
 import HallMap from "./components/HallMap.jsx";
 import { HallMapSeedModal } from "./components/HallMapSeedModal.jsx";
 import { HallSketchAiModal } from "./components/HallSketchAiModal.jsx";
-import { compareTablesByOrder, normalizeHallLayout, planIplanHallSeed } from "./lib/hallLayout.js";
+import { SwapTableModal } from "./components/SwapTableModal.jsx";
+import { SeatingPrintPacket } from "./components/SeatingPrintPacket.jsx";
+import { compareTablesByOrder, getTableCapacity, normalizeHallLayout, planIplanHallSeed, planTableSwap } from "./lib/hallLayout.js";
 import { pushSeatingViaExtension, verifySeatingViaExtension } from "./lib/iplanSeatingBridge.js";
 import { computeSeatingSignature, extractTableNumber } from "./lib/iplanSeatingPush.js";
 import { buildIplanManagedRsvpMap, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
@@ -274,7 +278,7 @@ const ils = new Intl.NumberFormat("he-IL", {
 });
 const fmt = (n) => ils.format(n || 0);
 
-const tableCapacity = (type) => (type === "knight" ? 24 : 12);
+const tableCapacity = (tableOrType) => getTableCapacity(tableOrType);
 
 function useCountdown(targetDate) {
   const [now, setNow] = useState(Date.now());
@@ -6075,7 +6079,7 @@ function Seating({
 }) {
   const canEdit = useCanEdit();
   const categories = useContext(CategoriesContext);
-  const canUseHallMap = Boolean(hallLayout?.enabled || isAdmin);
+  const canUseHallMap = Boolean(canEdit);
   const [seatingView, setSeatingView] = useState("cards");
   const effectiveView = canUseHallMap ? seatingView : "cards";
   const [newTable, setNewTable] = useState({ name: "", subtitle: "", type: "standard" });
@@ -6087,9 +6091,11 @@ function Seating({
   const [iplanAuditTableNum, setIplanAuditTableNum] = useState(null);
   const [cardsSeedOpen, setCardsSeedOpen] = useState(false);
   const [cardsAiOpen, setCardsAiOpen] = useState(false);
+  const [swapSourceTableId, setSwapSourceTableId] = useState(null);
   const [editingTableId, setEditingTableId] = useState(null);
   const [editingTableName, setEditingTableName] = useState("");
   const [editingTableSubtitle, setEditingTableSubtitle] = useState("");
+  const [editingTableCapacity, setEditingTableCapacity] = useState("");
   const pickerDialogRef = useRef(null);
   const pickerSearchRef = useRef(null);
 
@@ -6205,7 +6211,7 @@ function Seating({
     if (table.guestIds.includes(gid)) return;
     //  בדיקת קיבולת גם כאן ולא רק ברשימת הבחירה: שתי לחיצות מהירות או שני
     //  מכשירים שמשבצים באותו רגע יכולים לחרוג מהקיבולת.
-    if (seatsUsed(table) + guestSeats(guestById[gid]) > tableCapacity(table.type)) {
+    if (seatsUsed(table) + guestSeats(guestById[gid]) > tableCapacity(table)) {
       notify(`אין מספיק מקום פנוי בשולחן “${table.name}”`, { tone: "error" });
       return;
     }
@@ -6222,28 +6228,127 @@ function Seating({
     setTables((prev) =>
       prev.map((t) =>
         t.id === tableId
-          ? { ...t, guestIds: t.guestIds.filter((id) => id !== guestId) }
+          ? {
+              ...t,
+              guestIds: t.guestIds.filter((id) => id !== guestId),
+              reserveGuestIds: (Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : []).filter(
+                (id) => id !== guestId
+              ),
+            }
           : t
       )
     );
   }
 
-  function moveGuest(fromId, toId, guestId) {
+  function moveGuest(fromId, toId, guestId, { silent = false } = {}) {
+    const fromTable = tables.find((t) => t.id === fromId);
     const target = tables.find((t) => t.id === toId);
     const g = guestById[guestId];
     if (!target || !g || target.guestIds.includes(guestId)) return;
-    if (seatsUsed(target) + guestSeats(g) > tableCapacity(target.type)) {
+    if (seatsUsed(target) + guestSeats(g) > tableCapacity(target)) {
       notify(`אין מספיק מקום פנוי בשולחן “${target.name}”`, { tone: "error" });
       return;
     }
+    const wasReserve = Array.isArray(fromTable?.reserveGuestIds) && fromTable.reserveGuestIds.includes(guestId);
     setTables((prev) =>
       prev.map((t) => {
-        if (t.id === fromId) return { ...t, guestIds: t.guestIds.filter((id) => id !== guestId) };
-        if (t.id === toId && !t.guestIds.includes(guestId)) return { ...t, guestIds: [...t.guestIds, guestId] };
+        if (t.id === fromId) {
+          return {
+            ...t,
+            guestIds: t.guestIds.filter((id) => id !== guestId),
+            reserveGuestIds: (Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : []).filter(
+              (id) => id !== guestId
+            ),
+          };
+        }
+        if (t.id === toId && !t.guestIds.includes(guestId)) {
+          const prevRes = Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : [];
+          return {
+            ...t,
+            guestIds: [...t.guestIds, guestId],
+            reserveGuestIds: wasReserve && !prevRes.includes(guestId) ? [...prevRes, guestId] : prevRes,
+          };
+        }
         return t;
       })
     );
-    notify(`${g.name} הועברו לשולחן “${target.name}”`, { tone: "success" });
+    if (!silent) {
+      notify(
+        wasReserve
+          ? `${g.name} הועברו לשולחן “${target.name}” (נשמר כרזרבה)`
+          : `${g.name} הועברו לשולחן “${target.name}”`,
+        { tone: "success" }
+      );
+    }
+  }
+
+  async function swapTables(sourceId, targetId, { swapSubtitles = true } = {}) {
+    const src = tables.find((t) => t.id === sourceId);
+    const dst = tables.find((t) => t.id === targetId);
+    if (!src || !dst || sourceId === targetId) return;
+    const plan = planTableSwap({ tables, guests, sourceId, targetId, swapSubtitles });
+    if (!plan.ok) return;
+    if (plan.hasOverflow) {
+      const ok = await confirmDialog({
+        title: `החלפת ${src.name} ↔ ${dst.name}`,
+        message: `${plan.warnings.join("\n")}\n\nלהמשיך בכל זאת?`,
+        confirmLabel: "החלף בכל זאת",
+        tone: "danger",
+      });
+      if (!ok) return;
+    }
+    const prevSrc = {
+      guestIds: Array.isArray(src.guestIds) ? [...src.guestIds] : [],
+      reserveGuestIds: Array.isArray(src.reserveGuestIds) ? [...src.reserveGuestIds] : [],
+      subtitle: String(src.subtitle ?? ""),
+    };
+    const prevDst = {
+      guestIds: Array.isArray(dst.guestIds) ? [...dst.guestIds] : [],
+      reserveGuestIds: Array.isArray(dst.reserveGuestIds) ? [...dst.reserveGuestIds] : [],
+      subtitle: String(dst.subtitle ?? ""),
+    };
+    setTables(plan.nextTables);
+    notify(`הוחלפו היושבים בין ${src.name} ל־${dst.name} ✓`, {
+      tone: "success",
+      action: {
+        label: "ביטול",
+        onClick: () => {
+          setTables((prev) =>
+            prev.map((t) => {
+              if (t.id === sourceId) return { ...t, ...prevSrc };
+              if (t.id === targetId) return { ...t, ...prevDst };
+              return t;
+            })
+          );
+        },
+      },
+    });
+  }
+
+  function toggleReserve(tableId, guestId) {
+    const t = tables.find((x) => x.id === tableId);
+    const g = guestById[guestId];
+    if (!t || !g || !t.guestIds.includes(guestId)) return;
+    const prevRes = Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : [];
+    const willBeReserve = !prevRes.includes(guestId);
+    setTables((prev) =>
+      prev.map((row) => {
+        if (row.id !== tableId) return row;
+        const curr = Array.isArray(row.reserveGuestIds) ? row.reserveGuestIds : [];
+        return {
+          ...row,
+          reserveGuestIds: willBeReserve
+            ? curr.includes(guestId) ? curr : [...curr, guestId]
+            : curr.filter((id) => id !== guestId),
+        };
+      })
+    );
+    notify(
+      willBeReserve
+        ? `${g.name} סומנו כרזרבה ב־${t.name}`
+        : `בוטל סימון הרזרבה של ${g.name} ב־${t.name}`,
+      { tone: "success" }
+    );
   }
 
   const summary = useMemo(() => {
@@ -6253,7 +6358,7 @@ function Seating({
     let free = 0;
     for (const t of tables) {
       const used = t.guestIds.reduce((s, id) => s + (guestById[id] ? guestSeats(guestById[id]) : 0), 0);
-      free += Math.max(0, tableCapacity(t.type) - used);
+      free += Math.max(0, tableCapacity(t) - used);
     }
     return { confirmedSeats, seated: confirmedSeats - totalUnassignedSeats, waiting: totalUnassignedSeats, free };
   }, [guests, tables, guestById, guestSeats, totalUnassignedSeats]);
@@ -6262,12 +6367,14 @@ function Seating({
     setEditingTableId(t.id);
     setEditingTableName(t.name || "");
     setEditingTableSubtitle(t.subtitle || "");
+    setEditingTableCapacity(t.capacity != null ? String(t.capacity) : "");
   }
 
   function cancelEditTable() {
     setEditingTableId(null);
     setEditingTableName("");
     setEditingTableSubtitle("");
+    setEditingTableCapacity("");
   }
 
   function saveEditTable(tableId) {
@@ -6277,14 +6384,26 @@ function Seating({
       notify("יש להזין שם שולחן", { tone: "error" });
       return;
     }
+    let parsedCap = null;
+    if (editingTableCapacity.trim() !== "") {
+      const n = Math.round(Number(editingTableCapacity));
+      if (!Number.isFinite(n) || n < 2 || n > 48) {
+        notify("קיבולת השולחן צריכה להיות בין 2 ל־48 כיסאות", { tone: "error" });
+        return;
+      }
+      parsedCap = n;
+    }
     setTables((prev) =>
       prev.map((t) =>
-        t.id === tableId ? { ...t, name: trimmed, subtitle: trimmedSubtitle } : t
+        t.id === tableId
+          ? { ...t, name: trimmed, subtitle: trimmedSubtitle, capacity: parsedCap }
+          : t
       )
     );
     setEditingTableId(null);
     setEditingTableName("");
     setEditingTableSubtitle("");
+    setEditingTableCapacity("");
     notify(`פרטי השולחן “${trimmed}” עודכנו`, { tone: "success" });
   }
 
@@ -6324,7 +6443,7 @@ function Seating({
 
   const pickerTable = tables.find((t) => t.id === pickerTableId) || null;
   const pickerLeft = pickerTable
-    ? tableCapacity(pickerTable.type) - seatsUsed(pickerTable)
+    ? tableCapacity(pickerTable) - seatsUsed(pickerTable)
     : 0;
   const pickerList = pickerTable
     ? unassigned
@@ -6414,6 +6533,29 @@ function Seating({
               מפת אולם
             </button>
           </div>
+          {tables.length > 0 && (
+            <button
+              type="button"
+              onClick={() => window.print()}
+              title="הדפסת מפת האולם, רשימת שולחנות ורשימת א׳–ב׳ לדיילת (או שמירה כ־PDF)"
+              className="btn-secondary min-h-10 w-full justify-center gap-1.5 px-3.5 text-xs sm:min-h-8 sm:w-auto"
+            >
+              <Printer size={14} /> הדפסה / PDF
+            </button>
+          )}
+        </div>
+      )}
+
+      {!canUseHallMap && tables.length > 0 && (
+        <div className="mb-3 flex justify-end">
+          <button
+            type="button"
+            onClick={() => window.print()}
+            title="הדפסת רשימת שולחנות ורשימת א׳–ב׳ לדיילת (או שמירה כ־PDF)"
+            className="btn-secondary min-h-10 w-full justify-center gap-1.5 px-3.5 text-xs sm:min-h-8 sm:w-auto"
+          >
+            <Printer size={14} /> הדפסה / PDF
+          </button>
         </div>
       )}
 
@@ -6650,6 +6792,8 @@ function Seating({
           assign={assign}
           unassign={unassign}
           moveGuest={moveGuest}
+          swapTables={swapTables}
+          toggleReserve={toggleReserve}
           seatsUsed={seatsUsed}
           guestSeats={guestSeats}
           tableCapacity={tableCapacity}
@@ -6673,7 +6817,7 @@ function Seating({
         <span>אפשר לשבץ רק מוזמנים בסטטוס “אישרו הגעה”. ממתינים, מתלבטים ומי שלא מגיעים לא יופיעו בבורר.</span>
       </div>
 
-      {canUseHallMap && canEdit && (isAdmin || isOwner) && !hasPlacedMapTables && (
+      {canUseHallMap && canEdit && !hasPlacedMapTables && (
         <div
           data-testid="cards-iplan-seed-banner"
           className="mb-4 flex flex-col gap-3 rounded-2xl border border-gold-200 bg-gold-50/70 p-3.5 sm:flex-row sm:items-center sm:justify-between"
@@ -6716,10 +6860,15 @@ function Seating({
 
       <div data-tour="seating-table-cards" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
         {sortedTables.map((t) => {
-          const cap = tableCapacity(t.type);
+          const cap = tableCapacity(t);
           const used = seatsUsed(t);
           const left = cap - used;
           const isKnight = t.type === "knight";
+          const reserveSet = new Set(Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : []);
+          const reserveSeats = t.guestIds.reduce(
+            (sum, id) => sum + (reserveSet.has(id) && guestById[id] ? guestSeats(guestById[id]) : 0),
+            0
+          );
           const unconfirmedCount = t.guestIds.filter(
             (id) => guestById[id] && guestById[id].rsvp !== "confirmed"
           ).length;
@@ -6754,6 +6903,19 @@ function Seating({
                     aria-label="עריכת תת־תיאור שולחן"
                     className="min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-base text-slate-700 outline-none focus:border-gold-500 focus:ring-2 focus:ring-gold-200 sm:min-h-9 sm:text-sm"
                   />
+                  <label className="flex items-center justify-between gap-2 text-xs font-medium text-slate-600">
+                    <span>קיבולת כיסאות (ריק = ברירת מחדל {isKnight ? 24 : 12})</span>
+                    <input
+                      type="number"
+                      min="2"
+                      max="48"
+                      value={editingTableCapacity}
+                      onChange={(e) => setEditingTableCapacity(e.target.value)}
+                      placeholder={String(isKnight ? 24 : 12)}
+                      aria-label="עריכת קיבולת שולחן"
+                      className="min-h-10 w-20 shrink-0 rounded-xl border border-slate-200 bg-white px-2 text-center text-sm font-semibold tabular-nums text-slate-800 outline-none focus:border-gold-500 focus:ring-2 focus:ring-gold-200 sm:min-h-8"
+                    />
+                  </label>
                   <div className="flex items-center justify-end gap-2">
                     <button
                       type="button"
@@ -6792,12 +6954,24 @@ function Seating({
                         </p>
                       )}
                       <p className="text-[11px] text-slate-400">
-                        {isKnight ? "שולחן אבירים · 24" : "שולחן רגיל · 12"}
+                        {isKnight ? `שולחן אבירים · ${cap}` : `שולחן רגיל · ${cap}`}
+                        {t.capacity != null ? " (מותאם)" : ""}
                       </p>
                     </div>
                   </div>
                   {canEdit && (
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {tables.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setSwapSourceTableId(t.id)}
+                          aria-label={`החלפת תכולת ${t.name} עם שולחן אחר`}
+                          title="החלף תכולה עם שולחן אחר"
+                          className="btn-icon"
+                        >
+                          <ArrowLeftRight size={15} />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => startEditTable(t)}
@@ -6821,9 +6995,14 @@ function Seating({
                 </div>
               )}
 
-              <div className="mb-2 flex items-center justify-between text-xs">
-                <span className="text-slate-500">
-                  תפוסה: {used}/{cap}
+              <div className="mb-2 flex flex-wrap items-center justify-between gap-1.5 text-xs">
+                <span className="flex flex-wrap items-center gap-1.5 text-slate-500">
+                  <span>תפוסה: {used}/{cap}</span>
+                  {reserveSeats > 0 && (
+                    <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-300">
+                      מתוכם {reserveSeats} רזרבה
+                    </span>
+                  )}
                 </span>
                 <Badge color={left <= 0 ? "rose" : left <= 3 ? "gold" : "sage"}>
                   {left < 0 ? `חריגה של ${-left} מקומות` : `${left} מקומות פנויים`}
@@ -6914,19 +7093,29 @@ function Seating({
                   const g = guestById[id];
                   if (!g) return null;
                   const notConfirmed = g.rsvp !== "confirmed";
+                  const isReserve = reserveSet.has(id);
                   return (
                     <li
                       key={id}
-                      data-testid={notConfirmed ? "seating-unconfirmed-guest" : undefined}
-                      className={`flex items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-sm ${
-                        notConfirmed ? "bg-amber-50 ring-1 ring-amber-200" : "bg-slate-50"
+                      data-testid={notConfirmed ? "seating-unconfirmed-guest" : isReserve ? "seating-reserve-guest" : undefined}
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-sm ${
+                        notConfirmed
+                          ? "bg-amber-50 ring-1 ring-amber-200"
+                          : isReserve
+                          ? "bg-amber-50/90 ring-1 ring-amber-300"
+                          : "bg-slate-50"
                       }`}
                     >
                       <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                        <span className={notConfirmed ? "text-slate-400 line-through decoration-slate-300" : "text-slate-700"}>
+                        <span className={notConfirmed ? "text-slate-400 line-through decoration-slate-300" : isReserve ? "font-medium text-amber-950" : "text-slate-700"}>
                           {g.name}
                         </span>
                         <span className="text-xs text-slate-400">({guestSeats(g)})</span>
+                        {isReserve && !notConfirmed && !canEdit && (
+                          <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">
+                            רזרבה
+                          </span>
+                        )}
                         {notConfirmed && (
                           <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
                             <AlertTriangle size={11} aria-hidden="true" />
@@ -6934,7 +7123,23 @@ function Seating({
                           </span>
                         )}
                       </span>
-                      <div className="flex shrink-0 items-center gap-1.5">
+                      <div className="flex shrink-0 items-center gap-1">
+                        {canEdit && !notConfirmed && (
+                          <button
+                            type="button"
+                            onClick={() => toggleReserve(t.id, id)}
+                            aria-pressed={isReserve}
+                            aria-label={isReserve ? `ביטול סימון רזרבה עבור ${g.name}` : `סימון ${g.name} כרזרבה`}
+                            title={isReserve ? "בטל סימון רזרבה" : "סמן כרזרבה בשולחן"}
+                            className={`inline-flex min-h-9 shrink-0 items-center rounded-lg px-2 text-[11px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 sm:min-h-8 ${
+                              isReserve
+                                ? "bg-amber-500 text-white shadow-2xs hover:bg-amber-600"
+                                : "bg-white text-amber-800 ring-1 ring-amber-200 hover:bg-amber-50"
+                            }`}
+                          >
+                            רזרבה
+                          </button>
+                        )}
                         {canEdit && !notConfirmed && tables.length > 1 && (
                           <SeatingMoveMenu
                             guestName={g.name}
@@ -7109,6 +7314,22 @@ function Seating({
         plan={cardsSeedPlan}
         onConfirm={confirmCardsSeed}
         onClose={() => setCardsSeedOpen(false)}
+      />
+      <SwapTableModal
+        open={swapSourceTableId != null}
+        sourceTable={tables.find((t) => t.id === swapSourceTableId) || null}
+        tables={tables}
+        guests={guests}
+        onConfirm={(srcId, dstId, opts) => swapTables(srcId, dstId, opts)}
+        onClose={() => setSwapSourceTableId(null)}
+      />
+      <SeatingPrintPacket
+        tables={tables}
+        guests={guests}
+        hallLayout={hallLayout}
+        tableCapacity={tableCapacity}
+        seatsUsed={seatsUsed}
+        guestSeats={guestSeats}
       />
       <HallSketchAiModal
         open={cardsAiOpen}

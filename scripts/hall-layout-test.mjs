@@ -7,12 +7,14 @@ import {
   computeBackgroundClipRect,
   computeFallbackAutoCrop,
   getChairSlots,
+  getTableCapacity,
   normalizeBackgroundCrop,
   normalizeHallLayout,
   normalizeTableFinish,
   normalizeTableRotation,
   normalizeTableShape,
   planIplanHallSeed,
+  planTableSwap,
 } from "../src/lib/hallLayout.js";
 
 let passed = 0;
@@ -72,26 +74,44 @@ check("normalizeHallLayout applies safe defaults and clamps opacity/world bounds
   assert.equal(custom.decor[0].rot, 90);
 });
 
-check("getChairSlots generates exact seat counts for all 4 shapes", () => {
+check("getChairSlots generates exact seat counts for all 4 shapes and custom capacities", () => {
   assert.equal(getChairSlots("round", 12).length, 12);
+  assert.equal(getChairSlots("round", 10).length, 10);
   assert.equal(getChairSlots("square", 12).length, 12);
+  assert.equal(getChairSlots("square", 10).length, 10);
+  assert.equal(getChairSlots("square", 14).length, 14);
   assert.equal(getChairSlots("rect", 12).length, 12);
+  assert.equal(getChairSlots("rect", 16).length, 16);
   assert.equal(getChairSlots("knight", 24).length, 24);
+  assert.equal(getChairSlots("knight", 20).length, 20);
+  assert.equal(getChairSlots("knight", 18).length, 18);
+  assert.equal(getTableCapacity({ type: "standard", capacity: 10 }), 10);
+  assert.equal(getTableCapacity({ type: "standard", capacity: null }), 12);
+  assert.equal(getTableCapacity({ type: "knight", capacity: null }), 24);
+  assert.equal(getTableCapacity({ type: "knight", capacity: 20 }), 20);
+  assert.equal(getTableCapacity("knight"), 24);
+  assert.equal(getTableCapacity("standard"), 12);
+  assert.equal(getTableCapacity({ type: "standard", capacity: 99 }), 12);
 });
 
-check("ENTITIES.tables roundtrips all 5 new hall map fields and keeps knight/type consistent", () => {
+check("ENTITIES.tables roundtrips all hall map, reserveGuestIds, and custom capacity fields safely", () => {
   const doc = ENTITIES.tables.toDoc({
     id: 5,
     name: "שולחן 5",
     subtitle: "חברים",
     type: "standard",
-    guestIds: [1, 2],
+    guestIds: [1, 2, 2],
+    reserveGuestIds: [2, 999, 2],
+    capacity: 14,
     x: 560.4,
     y: 545.6,
     rotation: 45,
     shape: "rect",
     finish: "wood",
   });
+  assert.deepEqual(doc.guestIds, [1, 2]);
+  assert.deepEqual(doc.reserveGuestIds, [2]);
+  assert.equal(doc.capacity, 14);
   assert.equal(doc.x, 560);
   assert.equal(doc.y, 546);
   assert.equal(doc.rotation, 45);
@@ -251,6 +271,42 @@ check("normalizeBackgroundCrop, computeBackgroundClipRect, and computeFallbackAu
     normalizeHallLayout({ backgroundCrop: { top: 0, right: 0, bottom: 0, left: 0 } }).backgroundCrop,
     { top: 0, right: 0, bottom: 0, left: 0 }
   );
+});
+
+check("planTableSwap swaps guestIds, reserveGuestIds, and optionally subtitles while checking capacity", () => {
+  const guests = [
+    { id: 1, name: "משפחה א", seats: 6, rsvp: "confirmed", attendingCount: 6 },
+    { id: 2, name: "זוג רזרבה", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    { id: 3, name: "קבוצה גדולה", seats: 12, rsvp: "confirmed", attendingCount: 12 },
+  ];
+  const tables = [
+    { id: 1, name: "שולחן 1", subtitle: "כלה", type: "standard", capacity: 10, guestIds: [1, 2], reserveGuestIds: [2], x: 100, y: 200 },
+    { id: 2, name: "שולחן 2", subtitle: "חתן", type: "standard", capacity: 12, guestIds: [3], reserveGuestIds: [], x: 300, y: 200 },
+  ];
+
+  // Overflow detected when moving 12 seats into cap 10
+  const overflow = planTableSwap({ tables, guests, sourceId: 1, targetId: 2, swapSubtitles: true });
+  assert.equal(overflow.ok, true);
+  assert.equal(overflow.hasOverflow, true);
+  assert.equal(overflow.warnings.length, 1);
+  const t1 = overflow.nextTables.find((t) => t.id === 1);
+  const t2 = overflow.nextTables.find((t) => t.id === 2);
+  assert.deepEqual(t1.guestIds, [3]);
+  assert.deepEqual(t1.reserveGuestIds, []);
+  assert.equal(t1.subtitle, "חתן");
+  assert.equal(t1.x, 100); // geometry untouched
+  assert.equal(t1.capacity, 10);
+  assert.deepEqual(t2.guestIds, [1, 2]);
+  assert.deepEqual(t2.reserveGuestIds, [2]);
+  assert.equal(t2.subtitle, "כלה");
+
+  // Without swapping subtitles
+  const keepSub = planTableSwap({ tables, guests, sourceId: 1, targetId: 2, swapSubtitles: false });
+  assert.equal(keepSub.nextTables.find((t) => t.id === 1).subtitle, "כלה");
+  assert.equal(keepSub.nextTables.find((t) => t.id === 2).subtitle, "חתן");
+
+  // Invalid same-table swap rejected
+  assert.equal(planTableSwap({ tables, guests, sourceId: 1, targetId: 1 }).ok, false);
 });
 
 console.log(`\nHall layout checks: ${passed} passed, ${failed} failed\n`);

@@ -144,7 +144,7 @@ const restored = await readWorkbookBackup({ arrayBuffer: async () => buffer });
 eq("Full payload passes restore validation", validateBackupPayload(restored), true);
 eq("Plain JSON round trip preserves all fields", JSON.parse(JSON.stringify(payload)), payload);
 eq("Alcohol settings and fractional values survive Excel", restored.settings.alcohol, payload.settings.alcohol);
-for (const invalid of [null, [], { guests: [null] }, { ...payload, version: 999 }, { ...payload, settings: { alcohol: { drinks: [null] } } }, { ...payload, settings: { hallLayout: { decor: [null] } } }, { ...payload, settings: { hallLayout: { backgroundCrop: "bad" } } }]) {
+for (const invalid of [null, [], { guests: [null] }, { ...payload, version: 999 }, { ...payload, settings: { alcohol: { drinks: [null] } } }, { ...payload, settings: { hallLayout: { decor: [null] } } }, { ...payload, settings: { hallLayout: { backgroundCrop: "bad" } } }, { ...payload, tables: [{ id: 1, name: "שולחן 1", reserveGuestIds: "bad" }] }]) {
   eq("Malformed backup rejected before restore", validateBackupPayload(invalid), false);
 }
 const alcoholBuffer = await buildWorkbookBuffer({ alcohol: payload.settings.alcohol, backup: payload });

@@ -353,6 +353,12 @@ export function validateBackupPayload(data) {
   const collections = ["guests", "tables", "vendors", "budget", "checklist", "vendorAttachments"];
   if (!collections.slice(0, 5).some((key) => Array.isArray(data[key]))) return false;
   if (collections.some((key) => Object.hasOwn(data, key) && (!Array.isArray(data[key]) || !data[key].every(record)))) return false;
+  if (Array.isArray(data.tables)) {
+    for (const t of data.tables) {
+      if (t.reserveGuestIds != null && !Array.isArray(t.reserveGuestIds)) return false;
+      if (t.capacity != null && typeof t.capacity !== "number") return false;
+    }
+  }
   if (Object.hasOwn(data, "settings")) {
     const settings = data.settings;
     if (!record(settings)) return false;

@@ -58,7 +58,7 @@ export default function SeatingMoveMenu({
         .filter((other) => other.id !== currentTableId)
         .sort(compareTablesByOrder)
         .map((other) => {
-          const room = tableCapacity(other.type) - seatsUsed(other);
+          const room = tableCapacity(other) - seatsUsed(other);
           return {
             table: other,
             room,

@@ -356,6 +356,49 @@ async function serverRemoveFromTable({
   return parsed;
 }
 
+async function serverUpdateOptionedSeats({
+  base,
+  sketchUrl,
+  cookieJar,
+  csrfToken,
+  invitationId,
+  tableSeatingId,
+  optionedSeats,
+  fetchImpl,
+  sleepImpl,
+}) {
+  const safeCount = Math.max(0, Math.round(Number(optionedSeats) || 0));
+  const body = new URLSearchParams({
+    utf8: "✓",
+    _method: "patch",
+    sm: "optioned_seats",
+    origin: "",
+    "table_seating[optioned_seats]": String(safeCount),
+    commit: "שמירה",
+  });
+  const res = await fetchIplan({
+    url: `${base}/invitations/${encodeURIComponent(invitationId)}/table_seatings/${encodeURIComponent(tableSeatingId)}/update_special_marking`,
+    method: "POST",
+    cookieJar,
+    headers: {
+      Accept: "*/*;q=0.5, text/javascript, application/javascript",
+      "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+      "X-Requested-With": "XMLHttpRequest",
+      "X-CSRF-Token": csrfToken,
+    },
+    body: body.toString(),
+    referer: sketchUrl,
+    fetchImpl,
+    sleepImpl,
+  });
+  const text = await res.text();
+  if (looksLikeCloudflareChallenge(res.status, text, res)) throw cloudflareBlocked();
+  if (!res.ok) throw new Error(`update_special_marking failed (${res.status}).`);
+  const parsed = parsers.parseUpdateSpecialMarkingResponse(text);
+  if (!parsed.ok) throw new Error("iPlan did not confirm update_special_marking.");
+  return parsed;
+}
+
 async function syncWeddingSeatingToIplan({
   weddingDocRef,
   cookie,
@@ -475,6 +518,7 @@ async function syncWeddingSeatingToIplan({
   let assignCount = 0;
   let moveCount = 0;
   let removeCount = 0;
+  let reserveCount = 0;
   let failedCount = 0;
   let firstError = null;
 
@@ -482,7 +526,7 @@ async function syncWeddingSeatingToIplan({
     const op = plan.operations[i];
     try {
       if (op.kind === "assign") {
-        await serverSeatOnTable({
+        const seatRes = await serverSeatOnTable({
           base,
           sketchUrl,
           cookieJar,
@@ -495,6 +539,23 @@ async function syncWeddingSeatingToIplan({
           fetchImpl,
           sleepImpl,
         });
+        const targetOpt = Math.max(0, Math.round(Number(op.targetOptionedSeats) || 0));
+        const currentOpt = Math.max(0, Math.round(Number(op.currentOptionedSeats) || 0));
+        if (targetOpt !== currentOpt && seatRes.tableSeatingId) {
+          const pauseMs = opDelayMs > 0 ? Math.min(400, opDelayMs) : 0;
+          if (pauseMs > 0) await sleepImpl(pauseMs);
+          await serverUpdateOptionedSeats({
+            base,
+            sketchUrl,
+            cookieJar,
+            csrfToken,
+            invitationId: op.invitationId,
+            tableSeatingId: seatRes.tableSeatingId,
+            optionedSeats: targetOpt,
+            fetchImpl,
+            sleepImpl,
+          });
+        }
         assignCount++;
       } else if (op.kind === "remove") {
         await serverRemoveFromTable({
@@ -508,6 +569,21 @@ async function syncWeddingSeatingToIplan({
           fetchImpl,
           sleepImpl,
         });
+        if (Number(op.currentOptionedSeats) > 0 && op.fromTableSeatingId) {
+          const pauseMs = opDelayMs > 0 ? Math.min(400, opDelayMs) : 0;
+          if (pauseMs > 0) await sleepImpl(pauseMs);
+          await serverUpdateOptionedSeats({
+            base,
+            sketchUrl,
+            cookieJar,
+            csrfToken,
+            invitationId: op.invitationId,
+            tableSeatingId: op.fromTableSeatingId,
+            optionedSeats: 0,
+            fetchImpl,
+            sleepImpl,
+          });
+        }
         removeCount++;
       } else if (op.kind === "move") {
         const rem = await serverRemoveFromTable({
@@ -523,7 +599,7 @@ async function syncWeddingSeatingToIplan({
         });
         const movePauseMs = opDelayMs > 0 ? Math.min(800, opDelayMs) : 0;
         if (movePauseMs > 0) await sleepImpl(movePauseMs);
-        await serverSeatOnTable({
+        const seatRes = await serverSeatOnTable({
           base,
           sketchUrl,
           cookieJar,
@@ -536,7 +612,38 @@ async function syncWeddingSeatingToIplan({
           fetchImpl,
           sleepImpl,
         });
+        const targetOpt = Math.max(0, Math.round(Number(op.targetOptionedSeats) || 0));
+        const currentOpt = Math.max(0, Math.round(Number(op.currentOptionedSeats) || 0));
+        const tsId = seatRes.tableSeatingId || rem.tableSeatingId || op.fromTableSeatingId;
+        if (targetOpt !== currentOpt && tsId) {
+          const pauseMs = opDelayMs > 0 ? Math.min(400, opDelayMs) : 0;
+          if (pauseMs > 0) await sleepImpl(pauseMs);
+          await serverUpdateOptionedSeats({
+            base,
+            sketchUrl,
+            cookieJar,
+            csrfToken,
+            invitationId: op.invitationId,
+            tableSeatingId: tsId,
+            optionedSeats: targetOpt,
+            fetchImpl,
+            sleepImpl,
+          });
+        }
         moveCount++;
+      } else if (op.kind === "set_reserve") {
+        await serverUpdateOptionedSeats({
+          base,
+          sketchUrl,
+          cookieJar,
+          csrfToken,
+          invitationId: op.invitationId,
+          tableSeatingId: op.tableSeatingId,
+          optionedSeats: op.toOptionedSeats,
+          fetchImpl,
+          sleepImpl,
+        });
+        reserveCount++;
       }
     } catch (err) {
       if (err?.code === "session_expired" || err?.code === "cloudflare_blocked") {
@@ -586,7 +693,7 @@ async function syncWeddingSeatingToIplan({
     }
   }
 
-  const appliedCount = assignCount + moveCount + removeCount;
+  const appliedCount = assignCount + moveCount + removeCount + reserveCount;
   return {
     ok: failedCount === 0,
     error: failedCount > 0 ? "partial_failure" : null,
@@ -596,6 +703,7 @@ async function syncWeddingSeatingToIplan({
     assignCount,
     moveCount,
     removeCount,
+    reserveCount,
     failedCount,
     unchangedCount: plan.stats.unchangedCount,
     skippedCount: plan.stats.skippedCount,

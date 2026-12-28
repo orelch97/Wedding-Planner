@@ -709,6 +709,56 @@
     return { ok: true, tableSeatingId: parsed.tableSeatingId || tableSeatingId };
   }
 
+  async function doUpdateOptionedSeats({
+    base,
+    eventId,
+    invitationId,
+    tableSeatingId,
+    optionedSeats,
+    retriedCsrf = false,
+  }) {
+    const parsers = getSeatingParsers();
+    const csrfToken = await ensureCsrfToken(eventId, retriedCsrf);
+    const safeCount = Math.max(0, Math.round(Number(optionedSeats) || 0));
+    const body = new URLSearchParams({
+      utf8: "✓",
+      _method: "patch",
+      sm: "optioned_seats",
+      origin: "",
+      "table_seating[optioned_seats]": String(safeCount),
+      commit: "שמירה",
+    });
+    const res = await fetchWithRetry(
+      `${base}/invitations/${invitationId}/table_seatings/${tableSeatingId}/update_special_marking`,
+      {
+        method: "POST",
+        headers: {
+          Accept: "*/*;q=0.5, text/javascript, application/javascript",
+          "Content-Type": "application/x-www-form-urlencoded; charset=UTF-8",
+          "X-Requested-With": "XMLHttpRequest",
+          "X-CSRF-Token": csrfToken,
+        },
+        body: body.toString(),
+      }
+    );
+    if ((res.status === 403 || res.status === 422) && !retriedCsrf) {
+      return doUpdateOptionedSeats({
+        base,
+        eventId,
+        invitationId,
+        tableSeatingId,
+        optionedSeats,
+        retriedCsrf: true,
+      });
+    }
+    if (!res.ok) throw new Error(`עדכון רזרבות נכשל (${res.status}).`);
+    const parsed = parsers.parseUpdateSpecialMarkingResponse(await res.text());
+    if (!parsed.ok) {
+      throw new Error("שרת iPlan לא אישר את עדכון סימון הרזרבה.");
+    }
+    return { ok: true, optionedSeats: parsed.optionedSeats ?? safeCount };
+  }
+
   async function executeSeatingOp({ op, eventId: explicitEventId } = {}) {
     if (!op || !op.kind || !op.invitationId) return { ok: false, error: "פעולת הושבה לא תקינה." };
     if (activeReadPromise) {
@@ -732,6 +782,18 @@
           existingTableSeatingId: op.existingTableSeatingId || null,
           expectedTableNum: op.toTableNum ?? null,
         });
+        const targetOpt = Math.max(0, Math.round(Number(op.targetOptionedSeats) || 0));
+        const currentOpt = Math.max(0, Math.round(Number(op.currentOptionedSeats) || 0));
+        if (targetOpt !== currentOpt && res.tableSeatingId) {
+          await delay(400);
+          await doUpdateOptionedSeats({
+            base,
+            eventId,
+            invitationId: op.invitationId,
+            tableSeatingId: res.tableSeatingId,
+            optionedSeats: targetOpt,
+          });
+        }
         return { ok: true, kind: "assign", ...res };
       }
 
@@ -744,6 +806,16 @@
           tableSeatingId: op.fromTableSeatingId,
           tableId: op.fromTableId,
         });
+        if (Number(op.currentOptionedSeats) > 0 && op.fromTableSeatingId) {
+          await delay(400);
+          await doUpdateOptionedSeats({
+            base,
+            eventId,
+            invitationId: op.invitationId,
+            tableSeatingId: op.fromTableSeatingId,
+            optionedSeats: 0,
+          });
+        }
         return { ok: true, kind: "remove", ...res };
       }
 
@@ -766,7 +838,37 @@
           existingTableSeatingId: rem.tableSeatingId || op.fromTableSeatingId || null,
           expectedTableNum: op.toTableNum ?? null,
         });
+        const targetOpt = Math.max(0, Math.round(Number(op.targetOptionedSeats) || 0));
+        const currentOpt = Math.max(0, Math.round(Number(op.currentOptionedSeats) || 0));
+        const tsId = seat.tableSeatingId || rem.tableSeatingId || op.fromTableSeatingId;
+        if (targetOpt !== currentOpt && tsId) {
+          await delay(400);
+          await doUpdateOptionedSeats({
+            base,
+            eventId,
+            invitationId: op.invitationId,
+            tableSeatingId: tsId,
+            optionedSeats: targetOpt,
+          });
+        }
         return { ok: true, kind: "move", ...seat };
+      }
+
+      if (op.kind === "set_reserve") {
+        setBadgeTemporary(
+          op.toOptionedSeats > 0
+            ? `מסמן רזרבה בשולחן ${op.toTableNum}...`
+            : `מבטל רזרבה בשולחן ${op.toTableNum}...`,
+          "#b45309"
+        );
+        const res = await doUpdateOptionedSeats({
+          base,
+          eventId,
+          invitationId: op.invitationId,
+          tableSeatingId: op.tableSeatingId,
+          optionedSeats: op.toOptionedSeats,
+        });
+        return { ok: true, kind: "set_reserve", ...res };
       }
 
       return { ok: false, error: `סוג פעולה לא מוכר: ${op.kind}` };

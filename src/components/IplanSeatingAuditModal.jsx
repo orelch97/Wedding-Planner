@@ -26,6 +26,7 @@ const KIND_STYLES = {
   duplicate_table_number: "bg-rose-50 text-rose-800 ring-rose-300",
   table_capacity_mismatch: "bg-orange-50 text-orange-900 ring-orange-300",
   table_total_mismatch: "bg-rose-50 text-rose-800 ring-rose-300",
+  reserve_mismatch: "bg-amber-50 text-amber-800 ring-amber-300",
   unverifiable: "bg-purple-50 text-purple-800 ring-purple-200",
 };
 

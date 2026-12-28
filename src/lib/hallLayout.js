@@ -223,19 +223,33 @@ export function normalizeHallLayout(raw) {
   };
 }
 
+export function getTableCapacity(tableOrType) {
+  if (tableOrType && typeof tableOrType === "object") {
+    const raw = tableOrType.capacity;
+    if (raw != null && raw !== "") {
+      const n = Number(raw);
+      if (Number.isInteger(n) && n >= 2 && n <= 48) return n;
+    }
+    return tableOrType.type === "knight" || tableOrType.shape === "knight" ? 24 : 12;
+  }
+  return tableOrType === "knight" ? 24 : 12;
+}
+
 function spread(n, len) {
-  if (n <= 1) return [0];
+  if (n <= 0) return [];
+  if (n === 1) return [0];
   return Array.from({ length: n }, (_, i) => -len / 2 + (i * len) / (n - 1));
 }
 
 /**
  * Clockwise chair coordinates [x, y, angleDeg] around an unrotated table.
+ * Generates EXACTLY `cap` slots for any integer capacity (2..48).
  */
 export function getChairSlots(shape = "square", cap = 12) {
   const safeShape = TABLE_SHAPES[shape] ? shape : "square";
   const { w, h } = TABLE_SHAPES[safeShape];
   const off = 6.2;
-  const count = Math.max(4, Math.round(Number(cap) || (safeShape === "knight" ? 24 : 12)));
+  const count = clampNum(Math.round(Number(cap) || (safeShape === "knight" ? 24 : 12)), 2, 48);
 
   if (safeShape === "round") {
     return Array.from({ length: count }, (_, i) => {
@@ -245,16 +259,32 @@ export function getChairSlots(shape = "square", cap = 12) {
     });
   }
 
-  const [nLong, nEnd] =
-    safeShape === "square"
-      ? [count / 4, count / 4]
-      : [Math.max(2, (count - 4) / 2), 2];
-  const xs = spread(Math.round(nLong), w * (safeShape === "square" ? 0.7 : 0.82));
-  const ys = spread(Math.round(nEnd), h * (safeShape === "square" ? 0.7 : 0.5));
-  const top = xs.map((x) => [x, -(h / 2 + off), 0]);
-  const right = ys.map((y) => [w / 2 + off, y, 90]);
-  const bottom = [...xs].reverse().map((x) => [x, h / 2 + off, 180]);
-  const left = [...ys].reverse().map((y) => [-(w / 2 + off), y, 270]);
+  let nTop;
+  let nBottom;
+  let nRight;
+  let nLeft;
+  if (safeShape === "square") {
+    const base = Math.floor(count / 4);
+    const rem = count % 4;
+    nTop = base + (rem >= 1 ? 1 : 0);
+    nBottom = base + (rem >= 2 ? 1 : 0);
+    nRight = base + (rem >= 3 ? 1 : 0);
+    nLeft = base;
+  } else {
+    const endCount = count >= 8 ? 2 : count >= 4 ? 1 : 0;
+    const remLong = Math.max(0, count - endCount * 2);
+    nTop = Math.ceil(remLong / 2);
+    nBottom = Math.floor(remLong / 2);
+    nRight = endCount;
+    nLeft = endCount;
+  }
+
+  const lenX = w * (safeShape === "square" ? 0.7 : 0.82);
+  const lenY = h * (safeShape === "square" ? 0.7 : 0.5);
+  const top = spread(nTop, lenX).map((x) => [x, -(h / 2 + off), 0]);
+  const right = spread(nRight, lenY).map((y) => [w / 2 + off, y, 90]);
+  const bottom = [...spread(nBottom, lenX)].reverse().map((x) => [x, h / 2 + off, 180]);
+  const left = [...spread(nLeft, lenY)].reverse().map((y) => [-(w / 2 + off), y, 270]);
   return [...top, ...right, ...bottom, ...left];
 }
 
@@ -379,6 +409,96 @@ export function planIplanHallSeed({ tables = [], guests = [], nextIdFn = null } 
     updatedCount,
     createdCount,
     preservedGuestsCount,
+    warnings,
+  };
+}
+
+/**
+ * Pure planner to swap all seated guests (and their reserve flags, plus
+ * optionally subtitles) between two tables while keeping each table's
+ * geometry, id, name, type, and custom capacity untouched.
+ */
+export function planTableSwap({
+  tables = [],
+  guests = [],
+  sourceId,
+  targetId,
+  swapSubtitles = true,
+} = {}) {
+  const list = Array.isArray(tables) ? tables : [];
+  const srcIdx = list.findIndex((t) => t && t.id === sourceId);
+  const dstIdx = list.findIndex((t) => t && t.id === targetId);
+  if (srcIdx < 0 || dstIdx < 0 || sourceId === targetId) {
+    return { ok: false, reason: "invalid_tables", nextTables: list, warnings: [] };
+  }
+
+  const guestById = new Map();
+  for (const g of Array.isArray(guests) ? guests : []) {
+    if (g && g.id != null) guestById.set(g.id, g);
+  }
+
+  const src = list[srcIdx];
+  const dst = list[dstIdx];
+  const srcGuests = Array.isArray(src.guestIds) ? [...src.guestIds] : [];
+  const dstGuests = Array.isArray(dst.guestIds) ? [...dst.guestIds] : [];
+  const srcReserves = Array.isArray(src.reserveGuestIds)
+    ? src.reserveGuestIds.filter((id) => srcGuests.includes(id))
+    : [];
+  const dstReserves = Array.isArray(dst.reserveGuestIds)
+    ? dst.reserveGuestIds.filter((id) => dstGuests.includes(id))
+    : [];
+
+  const sumSeats = (ids) =>
+    ids.reduce((sum, gid) => {
+      const g = guestById.get(gid);
+      return sum + (g ? guestSeatsForSeed(g) : 0);
+    }, 0);
+
+  const sourceSeats = sumSeats(srcGuests);
+  const targetSeats = sumSeats(dstGuests);
+  const sourceCap = getTableCapacity(src);
+  const targetCap = getTableCapacity(dst);
+
+  const warnings = [];
+  if (sourceSeats > targetCap) {
+    warnings.push(
+      `העברת ${sourceSeats} מקומות מ־${src.name} ל־${dst.name} חורגת מהקיבולת (${targetCap}).`
+    );
+  }
+  if (targetSeats > sourceCap) {
+    warnings.push(
+      `העברת ${targetSeats} מקומות מ־${dst.name} ל־${src.name} חורגת מהקיבולת (${sourceCap}).`
+    );
+  }
+
+  const nextTables = list.map((t, i) => {
+    if (i === srcIdx) {
+      return {
+        ...t,
+        guestIds: dstGuests,
+        reserveGuestIds: dstReserves,
+        ...(swapSubtitles ? { subtitle: String(dst.subtitle ?? "") } : {}),
+      };
+    }
+    if (i === dstIdx) {
+      return {
+        ...t,
+        guestIds: srcGuests,
+        reserveGuestIds: srcReserves,
+        ...(swapSubtitles ? { subtitle: String(src.subtitle ?? "") } : {}),
+      };
+    }
+    return t;
+  });
+
+  return {
+    ok: true,
+    nextTables,
+    sourceSeats,
+    targetSeats,
+    sourceCap,
+    targetCap,
+    hasOverflow: warnings.length > 0,
     warnings,
   };
 }

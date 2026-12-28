@@ -477,3 +477,51 @@ select,
   }
 }
 
+/* =========================================================================
+ *  PRINT / PDF PACKET (Seating Hall Map + Tables + Alphabetical List)
+ * ====================================================================== */
+.print-packet {
+  display: none;
+}
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 10mm;
+  }
+
+  body:has(.print-packet) {
+    background: #ffffff !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+  }
+
+  body:has(.print-packet) > *:not(.print-packet) {
+    display: none !important;
+  }
+
+  .print-packet {
+    display: block !important;
+    color: #0f172a;
+    background: #ffffff;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .print-break-after {
+    break-after: page;
+    page-break-after: always;
+  }
+
+  .print-break-before {
+    break-before: page;
+    page-break-before: always;
+  }
+
+  .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}
+

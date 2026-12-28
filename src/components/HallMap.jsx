@@ -3,13 +3,16 @@ import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Armchair,
+  ArrowLeftRight,
   Box,
+  Check,
   ChevronDown,
   ChevronUp,
   Copy,
   Image as ImageIcon,
   LayoutGrid,
   Loader2,
+  MapPin,
   Maximize2,
   Minus,
   Palette,
@@ -20,8 +23,11 @@ import {
   Scan,
   Search,
   Sparkles,
+  Tag,
   Trash2,
+  Undo2,
   Upload,
+  UserCheck,
   UserPlus,
   Users,
   X,
@@ -29,6 +35,7 @@ import {
 import SeatingMoveMenu from "./SeatingMoveMenu.jsx";
 import { HallMapSeedModal } from "./HallMapSeedModal.jsx";
 import { HallSketchAiModal } from "./HallSketchAiModal.jsx";
+import { SwapTableModal } from "./SwapTableModal.jsx";
 import { extractTableNumber } from "../lib/iplanSeatingPush.js";
 import {
   DECOR_KINDS,
@@ -144,6 +151,8 @@ export default function HallMap({
   assign,
   unassign,
   moveGuest,
+  swapTables,
+  toggleReserve,
   seatsUsed,
   guestSeats,
   tableCapacity,
@@ -167,12 +176,22 @@ export default function HallMap({
   const [selectedTableId, setSelectedTableId] = useState(null);
   const [selectedDecorId, setSelectedDecorId] = useState(null);
   const [assignGuestId, setAssignGuestId] = useState(null);
+  const [movingState, setMovingState] = useState(null); // { fromTableId, guestId }
   const [colorBy, setColorBy] = useState("occupancy"); // "occupancy" | "group"
+  const [showSubtitles, setShowSubtitles] = useState(() => {
+    try {
+      const saved = localStorage.getItem("wp:hallMap:showSubtitles");
+      return saved === null ? true : saved === "1";
+    } catch {
+      return true;
+    }
+  });
   const [activeGroupFilter, setActiveGroupFilter] = useState(null);
   const [tilt, setTilt] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [waitQuery, setWaitQuery] = useState("");
   const [waitCat, setWaitCat] = useState("all");
+  const [waitSort, setWaitSort] = useState("default"); // "default" | "seats_desc" | "name"
   const [vb, setVb] = useState({ x: 84, y: 162, w: 698, h: 544 });
   const [hoverTip, setHoverTip] = useState(null);
   const [dragState, setDragState] = useState(null); // guest drag { guestId, x, y, overTableId }
@@ -180,10 +199,110 @@ export default function HallMap({
   const [uploadingBg, setUploadingBg] = useState(false);
   const [seedOpen, setSeedOpen] = useState(false);
   const [aiModalOpen, setAiModalOpen] = useState(false);
+  const [swapOpen, setSwapOpen] = useState(false);
   const [highlightTableId, setHighlightTableId] = useState(null);
   const [addToTableOpen, setAddToTableOpen] = useState(false);
   const [addSearch, setAddSearch] = useState("");
   const [addCat, setAddCat] = useState("all");
+  const [addOnlyFits, setAddOnlyFits] = useState(true);
+  const [quickEditingSub, setQuickEditingSub] = useState(false);
+  const [quickSubDraft, setQuickSubDraft] = useState("");
+  const [editUndoCount, setEditUndoCount] = useState(0);
+  const [hostessMode, setHostessMode] = useState(false);
+  const [hostessMatch, setHostessMatch] = useState(null); // { guest, table, isReserve }
+  const [hostessQuery, setHostessQuery] = useState("");
+
+  const effectiveCanEdit = canEdit && !hostessMode;
+
+  const editUndoRef = useRef([]);
+  const lastNudgeAtRef = useRef(0);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("wp:hallMap:showSubtitles", showSubtitles ? "1" : "0");
+    } catch {
+      // ignore storage errors
+    }
+  }, [showSubtitles]);
+
+  const layoutDecor = hallLayout?.decor;
+  const layoutBgCrop = hallLayout?.backgroundCrop;
+  const captureLayoutSnapshot = useCallback(
+    () => ({
+      tableLayouts: tables.map((t) => ({
+        id: t.id,
+        name: t.name,
+        subtitle: String(t.subtitle ?? ""),
+        type: t.type,
+        capacity: t.capacity ?? null,
+        x: t.x ?? null,
+        y: t.y ?? null,
+        rotation: t.rotation ?? 0,
+        shape: normalizeTableShape(t.shape, t.type),
+        finish: normalizeTableFinish(t.finish),
+      })),
+      decor: (layoutDecor || []).map((d) => ({ ...d })),
+      backgroundCrop: layoutBgCrop ? { ...layoutBgCrop } : null,
+    }),
+    [tables, layoutDecor, layoutBgCrop]
+  );
+
+  const pushUndoSnapshot = useCallback(
+    (snap = null) => {
+      const nextSnap = snap || captureLayoutSnapshot();
+      const stack = editUndoRef.current;
+      stack.push(nextSnap);
+      if (stack.length > 25) stack.shift();
+      setEditUndoCount(stack.length);
+    },
+    [captureLayoutSnapshot]
+  );
+
+  const handleUndoEdit = useCallback(() => {
+    const stack = editUndoRef.current;
+    if (!stack.length) return;
+    const snap = stack.pop();
+    setEditUndoCount(stack.length);
+    const snapById = new Map(snap.tableLayouts.map((l) => [l.id, l]));
+    setTables((prev) => {
+      const currentIds = new Set(prev.map((t) => t.id));
+      // Restore geometry/metadata onto live tables WITHOUT touching guestIds or reserveGuestIds!
+      const next = [];
+      for (const t of prev) {
+        const saved = snapById.get(t.id);
+        if (saved) {
+          next.push({
+            ...t,
+            name: saved.name,
+            subtitle: saved.subtitle,
+            type: saved.type,
+            capacity: saved.capacity,
+            x: saved.x,
+            y: saved.y,
+            rotation: saved.rotation,
+            shape: saved.shape,
+            finish: saved.finish,
+          });
+        } else if ((t.guestIds || []).length > 0) {
+          // Never drop a table that gained seated guests on another device.
+          next.push(t);
+        }
+      }
+      // Restore tables that were deleted during edit mode as empty (guests remain safely unassigned or live).
+      for (const saved of snap.tableLayouts) {
+        if (!currentIds.has(saved.id)) {
+          next.push({ ...saved, guestIds: [], reserveGuestIds: [] });
+        }
+      }
+      return next;
+    });
+    onUpdateHallLayout?.((prev) => ({
+      ...prev,
+      decor: snap.decor.map((d) => ({ ...d })),
+      backgroundCrop: snap.backgroundCrop ? { ...snap.backgroundCrop } : null,
+    }));
+    notify?.("הפעולה האחרונה בסקיצה בוטלה ✓", { tone: "info" });
+  }, [setTables, onUpdateHallLayout, notify]);
 
   const panRef = useRef(null);
   const pinchRef = useRef(null);
@@ -285,12 +404,21 @@ export default function HallMap({
 
   const filteredWaiting = useMemo(() => {
     const q = waitQuery.trim().toLowerCase();
-    return waitingGuests.filter((g) => {
+    const list = waitingGuests.filter((g) => {
       if (waitCat !== "all" && g.category !== waitCat) return false;
       if (q && !`${g.name || ""} ${g.phone || ""}`.toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [waitingGuests, waitQuery, waitCat]);
+    if (waitSort === "seats_desc") {
+      return [...list].sort(
+        (a, b) => guestSeats(b) - guestSeats(a) || String(a.name || "").localeCompare(String(b.name || ""), "he")
+      );
+    }
+    if (waitSort === "name") {
+      return [...list].sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "he"));
+    }
+    return list;
+  }, [waitingGuests, waitQuery, waitCat, waitSort, guestSeats]);
 
   const selectedTable = useMemo(
     () => tables.find((t) => t.id === selectedTableId) || null,
@@ -307,17 +435,27 @@ export default function HallMap({
     [assignGuestId, guestById]
   );
 
+  const activeMovingGuest = useMemo(
+    () => (movingState?.guestId != null ? guestById[movingState.guestId] || null : null),
+    [movingState, guestById]
+  );
+
+  const movingSourceTable = useMemo(
+    () => (movingState?.fromTableId != null ? tables.find((t) => t.id === movingState.fromTableId) || null : null),
+    [movingState, tables]
+  );
+
   const draggingGuest = useMemo(
     () => (dragState?.guestId != null ? guestById[dragState.guestId] || null : null),
     [dragState, guestById]
   );
 
-  const activeGuestForFit = editMode ? null : activeAssignGuest || draggingGuest;
+  const activeGuestForFit = editMode ? null : activeMovingGuest || activeAssignGuest || draggingGuest;
 
   const tableFitsGuest = useCallback(
     (t, g) => {
       if (!t || !g) return false;
-      return seatsUsed(t) + guestSeats(g) <= tableCapacity(t.type);
+      return seatsUsed(t) + guestSeats(g) <= tableCapacity(t);
     },
     [seatsUsed, guestSeats, tableCapacity]
   );
@@ -325,7 +463,7 @@ export default function HallMap({
   const tableStatus = useCallback(
     (t) => {
       const u = seatsUsed(t);
-      const cap = tableCapacity(t.type);
+      const cap = tableCapacity(t);
       if (u === 0) return "empty";
       if (u > cap) return "over";
       return u === cap ? "full" : "partial";
@@ -468,7 +606,7 @@ export default function HallMap({
       kind: "table",
       id: `t-${t.id}`,
       label: t.name,
-      sub: t.subtitle || `${seatsUsed(t)}/${tableCapacity(t.type)}`,
+      sub: t.subtitle || `${seatsUsed(t)}/${tableCapacity(t)}`,
       table: t,
     }));
     const tableByGuest = new Map();
@@ -491,8 +629,106 @@ export default function HallMap({
     return out.slice(0, 10);
   }, [searchQuery, tables, guests, seatsUsed, tableCapacity]);
 
+  const handleToggleHostess = () => {
+    setHostessMode((prev) => {
+      const next = !prev;
+      if (next) {
+        setEditMode(false);
+        setAssignGuestId(null);
+        setMovingState(null);
+        setQuickEditingSub(false);
+        setAddToTableOpen(false);
+        setHoverTip(null);
+        setSearchQuery("");
+        setHostessQuery("");
+        setHostessMatch(null);
+        setPanelTab("table");
+      } else {
+        setHostessMatch(null);
+        setHostessQuery("");
+      }
+      return next;
+    });
+  };
+
+  const hostessResults = useMemo(() => {
+    if (!hostessMode) return [];
+    const q = hostessQuery.trim().toLowerCase();
+    const tableByGuest = new Map();
+    for (const t of tables) {
+      for (const gid of t.guestIds || []) tableByGuest.set(gid, t);
+    }
+    const matchingTables = q
+      ? [...tables]
+          .filter(
+            (t) =>
+              String(t.name || "").toLowerCase().includes(q) ||
+              String(t.subtitle || "").toLowerCase().includes(q)
+          )
+          .sort(compareTablesByOrder)
+          .slice(0, 6)
+          .map((t) => ({
+            kind: "table",
+            id: `ht-${t.id}`,
+            label: t.name,
+            sub: t.subtitle || `${seatsUsed(t)}/${tableCapacity(t)}`,
+            table: t,
+          }))
+      : [];
+    const matchingGuests = [];
+    for (const g of guests) {
+      if (matchingGuests.length >= 24) break;
+      const tbl = tableByGuest.get(g.id) || null;
+      if (!q && !tbl) continue;
+      if (q && !`${g.name || ""} ${g.phone || ""}`.toLowerCase().includes(q)) continue;
+      const isReserve = Boolean(
+        tbl && Array.isArray(tbl.reserveGuestIds) && tbl.reserveGuestIds.includes(g.id)
+      );
+      matchingGuests.push({
+        kind: "guest",
+        id: `hg-${g.id}`,
+        label: g.name,
+        sub: tbl
+          ? `${tbl.name}${tbl.subtitle ? ` · ${tbl.subtitle}` : ""}`
+          : g.rsvp === "confirmed"
+          ? "טרם שובץ"
+          : "טרם אישר הגעה",
+        guest: g,
+        table: tbl,
+        isReserve,
+      });
+    }
+    matchingGuests.sort((a, b) =>
+      String(a.label || "").localeCompare(String(b.label || ""), "he")
+    );
+    return [...matchingTables, ...matchingGuests];
+  }, [hostessMode, hostessQuery, tables, guests, seatsUsed, tableCapacity]);
+
   const handleSelectSearchResult = (res) => {
     setSearchQuery("");
+    if (hostessMode) {
+      if (res.kind === "table") {
+        setHostessMatch(null);
+        setSelectedTableId(res.table.id);
+        setSelectedDecorId(null);
+        focusTable(res.table);
+      } else {
+        const isReserve = Boolean(
+          res.table &&
+            Array.isArray(res.table.reserveGuestIds) &&
+            res.table.reserveGuestIds.includes(res.guest.id)
+        );
+        setHostessMatch({ guest: res.guest, table: res.table || null, isReserve });
+        if (res.table) {
+          setSelectedTableId(res.table.id);
+          setSelectedDecorId(null);
+          focusTable(res.table);
+        } else {
+          setSelectedTableId(null);
+        }
+      }
+      return;
+    }
     if (res.kind === "table") {
       setSelectedTableId(res.table.id);
       setSelectedDecorId(null);
@@ -507,7 +743,7 @@ export default function HallMap({
       setPanelTab("table");
       if (isMobileViewport) setSheetOpen(true);
       focusTable(res.table);
-    } else if (res.guest.rsvp === "confirmed" && canEdit) {
+    } else if (res.guest.rsvp === "confirmed" && effectiveCanEdit) {
       if (!placedTables.some((t) => tableFitsGuest(t, res.guest))) {
         notify?.("אין כרגע שולחן במפה עם מספיק מקומות פנויים עבור רשומה זו", { tone: "error" });
         return;
@@ -573,12 +809,17 @@ export default function HallMap({
     };
   }, [dragState !== null]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Keyboard arrow nudge in edit mode.
+  // Keyboard arrow nudge + Ctrl+Z / Cmd+Z undo in edit mode.
   useEffect(() => {
-    if (!editMode || !canEdit) return undefined;
+    if (!editMode || !effectiveCanEdit) return undefined;
     const onKeyDown = (e) => {
       const tag = document.activeElement?.tagName;
       if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        handleUndoEdit();
+        return;
+      }
       const step = e.shiftKey ? 10 : 2;
       let dx = 0;
       let dy = 0;
@@ -587,8 +828,12 @@ export default function HallMap({
       else if (e.key === "ArrowDown") dy = step;
       else if (e.key === "ArrowUp") dy = -step;
       else return;
+      const now = Date.now();
+      const shouldPush = now - lastNudgeAtRef.current > 600;
+      lastNudgeAtRef.current = now;
       if (selectedTableId != null) {
         e.preventDefault();
+        if (shouldPush) pushUndoSnapshot();
         setTables((prev) =>
           prev.map((t) =>
             t.id === selectedTableId && t.x != null && t.y != null
@@ -598,6 +843,7 @@ export default function HallMap({
         );
       } else if (selectedDecorId != null) {
         e.preventDefault();
+        if (shouldPush) pushUndoSnapshot();
         onUpdateHallLayout?.((prev) => ({
           ...prev,
           decor: (prev.decor || []).map((d) =>
@@ -610,7 +856,7 @@ export default function HallMap({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [editMode, canEdit, selectedTableId, selectedDecorId, setTables, onUpdateHallLayout]);
+  }, [editMode, effectiveCanEdit, selectedTableId, selectedDecorId, setTables, onUpdateHallLayout, pushUndoSnapshot, handleUndoEdit]);
 
   const onSvgPointerDown = (e) => {
     if (e.button !== 0 && e.pointerType === "mouse") return;
@@ -627,7 +873,7 @@ export default function HallMap({
     const tblEl = e.target.closest?.("[data-table-id]");
     const decorEl = e.target.closest?.("[data-decor-id]");
 
-    if (editMode && canEdit && tblEl) {
+    if (editMode && effectiveCanEdit && tblEl) {
       e.stopPropagation();
       const tid = Number(tblEl.getAttribute("data-table-id"));
       const t = tables.find((x) => x.id === tid);
@@ -649,7 +895,7 @@ export default function HallMap({
       return;
     }
 
-    if (editMode && canEdit && decorEl) {
+    if (editMode && effectiveCanEdit && decorEl) {
       e.stopPropagation();
       const did = decorEl.getAttribute("data-decor-id");
       const d = (hallLayout?.decor || []).find((x) => x.id === did);
@@ -738,10 +984,18 @@ export default function HallMap({
       dragMoveRef.current = null;
       setEditDragOffset(null);
       if (moved.kind === "table") {
+        const orig = tables.find((t) => t.id === moved.id);
+        if (orig && (Number(orig.x) !== moved.x || Number(orig.y) !== moved.y)) {
+          pushUndoSnapshot();
+        }
         setTables((prev) =>
           prev.map((t) => (t.id === moved.id ? { ...t, x: moved.x, y: moved.y } : t))
         );
       } else if (moved.kind === "decor") {
+        const orig = (hallLayout?.decor || []).find((d) => d.id === moved.id);
+        if (orig && (orig.x !== moved.x || orig.y !== moved.y)) {
+          pushUndoSnapshot();
+        }
         onUpdateHallLayout?.((prev) => ({
           ...prev,
           decor: (prev.decor || []).map((d) =>
@@ -760,6 +1014,35 @@ export default function HallMap({
       if (isMobileViewport) setSheetOpen(true);
       return;
     }
+    if (activeMovingGuest && movingState) {
+      if (t.id === movingState.fromTableId) {
+        setMovingState(null);
+        return;
+      }
+      if (!tableFitsGuest(t, activeMovingGuest)) {
+        notify?.(`אין מספיק מקום פנוי ב־${t.name}`, { tone: "error" });
+        return;
+      }
+      const { fromTableId, guestId } = movingState;
+      const srcTable = tables.find((x) => x.id === fromTableId);
+      const wasReserve = Array.isArray(srcTable?.reserveGuestIds) && srcTable.reserveGuestIds.includes(guestId);
+      moveGuest(fromTableId, t.id, guestId, { silent: true });
+      setMovingState(null);
+      setSelectedTableId(t.id);
+      notify?.(
+        wasReserve
+          ? `${activeMovingGuest.name} הועברו ל־${t.name} (נשמר כרזרבה)`
+          : `${activeMovingGuest.name} הועברו ל־${t.name}`,
+        {
+          tone: "success",
+          action: {
+            label: "ביטול",
+            onClick: () => moveGuest(t.id, fromTableId, guestId),
+          },
+        }
+      );
+      return;
+    }
     if (activeAssignGuest) {
       handleAssignWithUndo(t.id, activeAssignGuest.id);
       return;
@@ -768,6 +1051,7 @@ export default function HallMap({
     setSelectedDecorId(null);
     setAddToTableOpen(false);
     setAddCat("all");
+    setQuickEditingSub(false);
     setPanelTab("table");
     if (isMobileViewport) setSheetOpen(true);
   };
@@ -776,6 +1060,8 @@ export default function HallMap({
     const next = !editMode;
     setEditMode(next);
     setAssignGuestId(null);
+    setMovingState(null);
+    setQuickEditingSub(false);
     if (next) {
       setEditSubTab(selectedTableId != null || selectedDecorId != null ? "select" : "elements");
       if (isMobileViewport) setSheetOpen(true);
@@ -786,6 +1072,7 @@ export default function HallMap({
   };
 
   const handleQuickAddTable = (type) => {
+    pushUndoSnapshot();
     const isKnight = type === "knight";
     const nextId = tables.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
     const maxNum = tables.reduce((m, x) => {
@@ -825,6 +1112,7 @@ export default function HallMap({
       });
       if (!ok) return;
     }
+    pushUndoSnapshot();
     setTables((prev) =>
       prev.map((x) =>
         x.id === t.id
@@ -844,6 +1132,7 @@ export default function HallMap({
       });
       if (!ok) return;
     }
+    pushUndoSnapshot();
     setTables((prev) => prev.filter((x) => x.id !== t.id));
     setSelectedTableId(null);
     if (editMode) setEditSubTab("elements");
@@ -851,6 +1140,7 @@ export default function HallMap({
   };
 
   const handleDuplicateTable = (t) => {
+    pushUndoSnapshot();
     const nextId = tables.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0) + 1;
     const copy = {
       id: nextId,
@@ -890,6 +1180,7 @@ export default function HallMap({
   const handleAddDecor = (kind) => {
     const def = DECOR_KINDS[kind];
     if (!def) return;
+    pushUndoSnapshot();
     const existingIds = new Set((hallLayout?.decor || []).map((d) => d.id));
     let id = `d-${decorSeqRef.current++}`;
     while (existingIds.has(id)) id = `d-${decorSeqRef.current++}`;
@@ -956,16 +1247,6 @@ export default function HallMap({
     else el.requestFullscreen?.();
   };
 
-  const toggleFlagForWedding = () => {
-    onUpdateHallLayout?.((prev) => ({ ...prev, enabled: !prev.enabled }));
-    notify?.(
-      hallLayout?.enabled
-        ? "מפת האולם הוסתרה משאר השותפים (זמינה לאדמין בלבד)."
-        : "מפת האולם הופעלה לחתונה זו ✓",
-      { tone: "success" }
-    );
-  };
-
   const waitingSeatsByCategory = useMemo(() => {
     const map = new Map();
     for (const g of waitingGuests) {
@@ -978,15 +1259,216 @@ export default function HallMap({
   const quickAddList = useMemo(() => {
     if (!addToTableOpen || !selectedTable) return [];
     const q = addSearch.trim().toLowerCase();
-    const room = tableCapacity(selectedTable.type) - seatsUsed(selectedTable);
+    const room = tableCapacity(selectedTable) - seatsUsed(selectedTable);
     return waitingGuests
       .filter((g) => addCat === "all" || g.category === addCat)
       .filter((g) => !q || `${g.name || ""} ${g.phone || ""}`.toLowerCase().includes(q))
-      .map((g) => ({ g, fits: guestSeats(g) <= room }));
-  }, [addToTableOpen, addSearch, addCat, selectedTable, waitingGuests, tableCapacity, seatsUsed, guestSeats]);
+      .map((g) => ({ g, fits: guestSeats(g) <= room }))
+      .filter((item) => !addOnlyFits || item.fits)
+      .sort(
+        (a, b) =>
+          Number(b.fits) - Number(a.fits) ||
+          guestSeats(b.g) - guestSeats(a.g) ||
+          String(a.g.name || "").localeCompare(String(b.g.name || ""), "he")
+      );
+  }, [addToTableOpen, addSearch, addCat, addOnlyFits, selectedTable, waitingGuests, tableCapacity, seatsUsed, guestSeats]);
 
   // --- Panel inner content (shared between Desktop sidebar & Mobile Portal bottom sheet) ---
-  const panelBody = editMode && canEdit ? (
+  const panelBody = hostessMode ? (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-sage-200 bg-sage-50 px-3 py-2.5">
+        <div className="flex items-center gap-2 text-xs font-bold text-sage-600">
+          <UserCheck size={15} />
+          <span>מצב דיילת · קריאה בלבד</span>
+        </div>
+        <button
+          type="button"
+          onClick={handleToggleHostess}
+          className="min-h-8 rounded-lg bg-white px-2.5 text-[11px] font-bold text-slate-600 ring-1 ring-slate-200 transition hover:bg-slate-50"
+        >
+          יציאה
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain p-3">
+        <div className="relative">
+          <Search size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
+          <input
+            value={hostessQuery}
+            onChange={(e) => setHostessQuery(e.target.value)}
+            placeholder="הקלידו שם אורח או מספר שולחן…"
+            aria-label="חיפוש מהיר לדיילת"
+            className="min-h-12 w-full rounded-2xl border border-sage-300 bg-white pr-10 pl-9 text-sm font-medium text-slate-900 shadow-xs outline-none focus:border-sage-600 focus:ring-2 focus:ring-sage-200"
+          />
+          {hostessQuery && (
+            <button
+              type="button"
+              onClick={() => setHostessQuery("")}
+              aria-label="ניקוי חיפוש דיילת"
+              className="absolute left-2 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X size={15} />
+            </button>
+          )}
+        </div>
+
+        {hostessMatch && (
+          <div
+            data-testid="hostess-result-card"
+            className="rounded-2xl border-2 border-sage-500 bg-gradient-to-b from-sage-50 to-white p-3.5 shadow-sm"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0 flex-1">
+                <p className="text-[11px] font-bold text-sage-600">תוצאת חיפוש</p>
+                <h3 className="mt-0.5 text-lg font-black leading-tight text-slate-900">
+                  {hostessMatch.guest.name}
+                </h3>
+                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
+                  <span className="inline-flex items-center rounded-full bg-linen-100 px-2 py-0.5 font-bold text-slate-700 tabular-nums">
+                    {guestSeats(hostessMatch.guest)}{" "}
+                    {guestSeats(hostessMatch.guest) === 1 ? "מקום" : "מקומות"}
+                  </span>
+                  {hostessMatch.isReserve && (
+                    <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold text-amber-800 ring-1 ring-amber-300">
+                      רזרבה
+                    </span>
+                  )}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHostessMatch(null)}
+                className="min-h-8 shrink-0 rounded-lg bg-white px-2.5 text-[11px] font-bold text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50"
+              >
+                איפוס
+              </button>
+            </div>
+            {hostessMatch.table ? (
+              <div className="mt-3 flex items-center justify-between gap-2 rounded-xl bg-sage-600 px-3.5 py-2.5 text-white">
+                <div className="min-w-0">
+                  <p className="text-xl font-black leading-none">{hostessMatch.table.name}</p>
+                  {hostessMatch.table.subtitle && (
+                    <p className="mt-1 truncate text-xs font-semibold text-sage-100">
+                      {hostessMatch.table.subtitle}
+                    </p>
+                  )}
+                </div>
+                <span className="shrink-0 rounded-lg bg-white/20 px-2.5 py-1 text-xs font-bold tabular-nums">
+                  {seatsUsed(hostessMatch.table)}/{tableCapacity(hostessMatch.table)}
+                </span>
+              </div>
+            ) : (
+              <div className="mt-3 rounded-xl bg-amber-50 px-3 py-2 text-xs font-bold text-amber-800 ring-1 ring-amber-200">
+                {hostessMatch.guest.rsvp === "confirmed"
+                  ? "טרם שובץ לשולחן"
+                  : "טרם אישר הגעה"}
+              </div>
+            )}
+          </div>
+        )}
+
+        {hostessQuery.trim() && (
+          <div className="space-y-1.5">
+            <p className="text-[11px] font-bold text-slate-500">
+              תוצאות ({hostessResults.length})
+            </p>
+            {hostessResults.length === 0 ? (
+              <p className="rounded-xl bg-slate-50 px-3 py-4 text-center text-xs text-slate-500">
+                לא נמצאו התאמות לחיפוש.
+              </p>
+            ) : (
+              <ul className="space-y-1.5">
+                {hostessResults.map((res) => (
+                  <li key={res.id}>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSearchResult(res)}
+                      className="flex min-h-12 w-full items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white px-3 py-2 text-right transition hover:border-sage-400 hover:bg-sage-50"
+                    >
+                      <span className="min-w-0 flex-1">
+                        <span className="flex items-center gap-1.5">
+                          <span className="truncate text-sm font-bold text-slate-800">
+                            {res.label}
+                          </span>
+                          {res.isReserve && (
+                            <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">
+                              רזרבה
+                            </span>
+                          )}
+                        </span>
+                        <span className="block truncate text-[11px] text-slate-500">
+                          {res.sub}
+                        </span>
+                      </span>
+                      {res.kind === "guest" && (
+                        <span className="shrink-0 rounded-full bg-linen-100 px-2 py-0.5 text-[11px] font-bold text-slate-700 tabular-nums">
+                          {guestSeats(res.guest)}
+                        </span>
+                      )}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        {selectedTable && !hostessQuery.trim() && (() => {
+          const t = selectedTable;
+          const cap = tableCapacity(t);
+          const used = seatsUsed(t);
+          const rSet = new Set(Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : []);
+          return (
+            <div className="space-y-2 rounded-2xl border border-linen-300 bg-linen-50/70 p-3">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <h4 className="truncate font-display text-base font-bold text-slate-800">
+                    {t.name}
+                  </h4>
+                  {t.subtitle && (
+                    <p className="truncate text-xs font-semibold text-gold-700">{t.subtitle}</p>
+                  )}
+                </div>
+                <span className="shrink-0 rounded-full bg-white px-2.5 py-0.5 text-[11px] font-bold tabular-nums text-slate-700 ring-1 ring-linen-300">
+                  {used}/{cap}
+                </span>
+              </div>
+              <ul className="space-y-1">
+                {(t.guestIds || []).length === 0 ? (
+                  <li className="py-2 text-center text-xs text-slate-400">שולחן ריק</li>
+                ) : (
+                  (t.guestIds || []).map((gid) => {
+                    const g = guestById[gid];
+                    if (!g) return null;
+                    const isReserve = rSet.has(gid);
+                    return (
+                      <li
+                        key={gid}
+                        className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs ${
+                          isReserve ? "bg-amber-50 ring-1 ring-amber-300" : "bg-white ring-1 ring-slate-100"
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5 font-semibold text-slate-800">
+                          <span className="truncate">{g.name}</span>
+                          {isReserve && (
+                            <span className="shrink-0 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">
+                              רזרבה
+                            </span>
+                          )}
+                        </span>
+                        <span className="shrink-0 font-bold tabular-nums text-slate-500">
+                          {guestSeats(g)}
+                        </span>
+                      </li>
+                    );
+                  })
+                )}
+              </ul>
+            </div>
+          );
+        })()}
+      </div>
+    </div>
+  ) : editMode && effectiveCanEdit ? (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* Studio edit header */}
       <div className="shrink-0 border-b border-gold-200/80 bg-gold-50/70 px-3 pt-2.5 pb-2">
@@ -997,13 +1479,26 @@ export default function HallMap({
             </span>
             <p className="truncate text-xs font-bold text-slate-800">מצב עריכת סקיצה</p>
           </div>
-          <button
-            type="button"
-            onClick={handleToggleEdit}
-            className="min-h-9 shrink-0 rounded-lg bg-white px-2.5 text-[11px] font-bold text-slate-700 ring-1 ring-linen-300 transition hover:border-gold-400 hover:bg-linen-50 sm:min-h-7"
-          >
-            סיום עריכה
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleUndoEdit}
+              disabled={editUndoCount === 0}
+              aria-label="ביטול פעולה אחרונה בסקיצה"
+              title="בטל פעולה אחרונה (Ctrl+Z)"
+              className="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg bg-white px-2 text-[11px] font-bold text-slate-700 ring-1 ring-linen-300 transition hover:border-gold-400 hover:bg-linen-50 disabled:cursor-not-allowed disabled:opacity-40 sm:min-h-7"
+            >
+              <Undo2 size={13} />
+              <span>בטל</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleToggleEdit}
+              className="min-h-9 shrink-0 rounded-lg bg-white px-2.5 text-[11px] font-bold text-slate-700 ring-1 ring-linen-300 transition hover:border-gold-400 hover:bg-linen-50 sm:min-h-7"
+            >
+              סיום עריכה
+            </button>
+          </div>
         </div>
         <div className="grid grid-cols-3 gap-1 rounded-xl bg-white/80 p-1 ring-1 ring-gold-200/70">
           {[
@@ -1133,11 +1628,12 @@ export default function HallMap({
                         <button
                           key={key}
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            pushUndoSnapshot();
                             setTables((prev) =>
                               prev.map((x) => (x.id === selectedTable.id ? { ...x, finish: key } : x))
-                            )
-                          }
+                            );
+                          }}
                           className={`min-h-10 rounded-xl border px-2 text-xs font-semibold transition sm:min-h-9 ${
                             active
                               ? "border-gold-500 bg-gold-50 text-gold-700"
@@ -1148,6 +1644,81 @@ export default function HallMap({
                         </button>
                       );
                     })}
+                  </div>
+                </div>
+                <div>
+                  <label className="mb-1 flex items-center justify-between text-[11px] font-semibold text-slate-500">
+                    <span>קיבולת כיסאות</span>
+                    {selectedTable.capacity != null && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          pushUndoSnapshot();
+                          setTables((prev) =>
+                            prev.map((x) => (x.id === selectedTable.id ? { ...x, capacity: null } : x))
+                          );
+                        }}
+                        className="font-semibold text-gold-700 hover:underline"
+                      >
+                        ברירת מחדל ({selectedTable.type === "knight" ? 24 : 12})
+                      </button>
+                    )}
+                  </label>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      aria-label="הפחתת כיסא"
+                      onClick={() => {
+                        pushUndoSnapshot();
+                        const curr = tableCapacity(selectedTable);
+                        const next = clamp(curr - 1, 2, 48);
+                        setTables((prev) =>
+                          prev.map((x) => (x.id === selectedTable.id ? { ...x, capacity: next } : x))
+                        );
+                      }}
+                      className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-700 transition hover:border-gold-400 hover:bg-gold-50"
+                    >
+                      <Minus size={14} />
+                    </button>
+                    <input
+                      type="number"
+                      min="2"
+                      max="48"
+                      value={selectedTable.capacity ?? ""}
+                      placeholder={`ברירת מחדל (${selectedTable.type === "knight" ? 24 : 12})`}
+                      aria-label="קיבולת כיסאות מותאמת אישית"
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        if (raw === "") {
+                          setTables((prev) =>
+                            prev.map((x) => (x.id === selectedTable.id ? { ...x, capacity: null } : x))
+                          );
+                          return;
+                        }
+                        const n = Math.round(Number(raw));
+                        if (Number.isFinite(n) && n >= 2 && n <= 48) {
+                          setTables((prev) =>
+                            prev.map((x) => (x.id === selectedTable.id ? { ...x, capacity: n } : x))
+                          );
+                        }
+                      }}
+                      className="min-h-10 min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-2 text-center text-sm font-semibold tabular-nums text-slate-800 outline-none focus:border-gold-400"
+                    />
+                    <button
+                      type="button"
+                      aria-label="הוספת כיסא"
+                      onClick={() => {
+                        pushUndoSnapshot();
+                        const curr = tableCapacity(selectedTable);
+                        const next = clamp(curr + 1, 2, 48);
+                        setTables((prev) =>
+                          prev.map((x) => (x.id === selectedTable.id ? { ...x, capacity: next } : x))
+                        );
+                      }}
+                      className="grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-slate-200 bg-white text-slate-700 transition hover:border-gold-400 hover:bg-gold-50"
+                    >
+                      <Plus size={14} />
+                    </button>
                   </div>
                 </div>
                 <div>
@@ -1491,7 +2062,7 @@ export default function HallMap({
             </div>
 
             {/* Explicit Seed Button */}
-            {(isAdmin || isOwner) && (
+            {effectiveCanEdit && (
               <div
                 className={`rounded-2xl border p-3 ${
                   placedTables.length === 0
@@ -1513,20 +2084,6 @@ export default function HallMap({
                   } mt-2.5 min-h-11 w-full justify-center text-xs sm:min-h-10`}
                 >
                   <LayoutGrid size={14} /> טען פריסת <bdi dir="ltr">iPlan</bdi> (36 שולחנות)
-                </button>
-              </div>
-            )}
-
-            {/* Admin feature flag toggle */}
-            {isAdmin && (
-              <div className="rounded-2xl border border-slate-200/80 bg-white p-3">
-                <p className="mb-1.5 text-xs font-bold text-slate-800">חשיפה לשותפים (אדמין)</p>
-                <button
-                  type="button"
-                  onClick={toggleFlagForWedding}
-                  className="btn-secondary min-h-11 w-full justify-center text-xs sm:min-h-10"
-                >
-                  {hallLayout?.enabled ? "הסתר מפת אולם משותפים" : "הפעל מפת אולם לחתונה זו"}
                 </button>
               </div>
             )}
@@ -1566,7 +2123,7 @@ export default function HallMap({
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3">
         {panelTab === "waiting" && (
           <div className="space-y-2.5">
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto]">
+            <div className="space-y-2">
               <div className="relative">
                 <Search size={14} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-slate-400" />
                 <input
@@ -1577,19 +2134,31 @@ export default function HallMap({
                   className="min-h-10 w-full rounded-xl border border-slate-200 bg-white pr-8 pl-3 text-sm outline-none focus:border-gold-400 focus:ring-2 focus:ring-gold-200"
                 />
               </div>
-              {categories.length > 0 && (
+              <div className={`grid gap-2 ${categories.length > 0 ? "grid-cols-2" : "grid-cols-1"}`}>
+                {categories.length > 0 && (
+                  <select
+                    value={waitCat}
+                    onChange={(e) => setWaitCat(e.target.value)}
+                    aria-label="סינון ממתינים לפי קטגוריה"
+                    className="filter-select min-h-10 min-w-0 text-xs"
+                  >
+                    <option value="all">כל הקטגוריות</option>
+                    {categories.map((c) => (
+                      <option key={c} value={c}>{c}</option>
+                    ))}
+                  </select>
+                )}
                 <select
-                  value={waitCat}
-                  onChange={(e) => setWaitCat(e.target.value)}
-                  aria-label="סינון ממתינים לפי קטגוריה"
-                  className="filter-select min-h-10 text-xs"
+                  value={waitSort}
+                  onChange={(e) => setWaitSort(e.target.value)}
+                  aria-label="מיון ממתינים"
+                  className="filter-select min-h-10 min-w-0 text-xs"
                 >
-                  <option value="all">כל הקטגוריות</option>
-                  {categories.map((c) => (
-                    <option key={c} value={c}>{c}</option>
-                  ))}
+                  <option value="default">סדר ברירת מחדל</option>
+                  <option value="seats_desc">גדולים קודם</option>
+                  <option value="name">לפי שם</option>
                 </select>
-              )}
+              </div>
             </div>
 
             {filteredWaiting.length === 0 ? (
@@ -1607,7 +2176,7 @@ export default function HallMap({
                     <li
                       key={g.id}
                       onPointerDown={(e) => {
-                        if (!canEdit || isMobileViewport || e.button !== 0) return;
+                        if (!effectiveCanEdit || isMobileViewport || e.button !== 0) return;
                         if (e.target.closest?.("button")) return;
                         guestDragRef.current = { guestId: g.id, x: e.clientX, y: e.clientY, overTableId: null };
                         setDragState(guestDragRef.current);
@@ -1616,7 +2185,7 @@ export default function HallMap({
                         isPicking
                           ? "border-sage-400 bg-sage-50 ring-2 ring-sage-200"
                           : "border-slate-200/80 bg-white hover:border-gold-300"
-                      } ${canEdit && !isMobileViewport ? "cursor-grab active:cursor-grabbing" : ""}`}
+                      } ${effectiveCanEdit && !isMobileViewport ? "cursor-grab active:cursor-grabbing" : ""}`}
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0 flex-1">
@@ -1636,7 +2205,7 @@ export default function HallMap({
                             )}
                           </div>
                         </div>
-                        {canEdit && (
+                        {effectiveCanEdit && (
                           isPicking ? (
                             <button
                               type="button"
@@ -1695,10 +2264,15 @@ export default function HallMap({
               </p>
             ) : (() => {
               const t = selectedTable;
-              const cap = tableCapacity(t.type);
+              const cap = tableCapacity(t);
               const used = seatsUsed(t);
               const left = cap - used;
               const st = tableStatus(t);
+              const reserveSet = new Set(Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : []);
+              const reserveSeats = (t.guestIds || []).reduce(
+                (sum, gid) => sum + (reserveSet.has(gid) && guestById[gid] ? guestSeats(guestById[gid]) : 0),
+                0
+              );
               const tNum = extractTableNumber(t.name);
               const tAudit = tNum != null ? seatingParityView?.tableAuditByNum?.get(tNum) : null;
 
@@ -1706,10 +2280,84 @@ export default function HallMap({
                 <>
                   <div className="rounded-2xl border border-linen-300 bg-linen-50/70 p-3">
                     <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
+                      <div className="min-w-0 flex-1">
                         <h3 className="truncate font-display text-lg font-bold text-slate-800">{t.name}</h3>
-                        {t.subtitle && (
-                          <p className="truncate text-xs font-semibold text-gold-700">{t.subtitle}</p>
+                        {quickEditingSub && effectiveCanEdit ? (
+                          <form
+                            onSubmit={(e) => {
+                              e.preventDefault();
+                              const nextSub = quickSubDraft.trim();
+                              setTables((prev) =>
+                                prev.map((x) => (x.id === t.id ? { ...x, subtitle: nextSub } : x))
+                              );
+                              setQuickEditingSub(false);
+                              notify?.(nextSub ? `תת־תיאור עודכן ל־״${nextSub}״` : "תת־התיאור הוסר", { tone: "success" });
+                            }}
+                            className="mt-1 flex items-center gap-1"
+                          >
+                            <input
+                              autoFocus
+                              value={quickSubDraft}
+                              onChange={(e) => setQuickSubDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") setQuickEditingSub(false);
+                              }}
+                              placeholder="תת תיאור (משפחה גרעינית)"
+                              aria-label="עריכה מהירה של תת־תיאור"
+                              className="min-h-8 min-w-0 flex-1 rounded-lg border border-gold-400 bg-white px-2 text-xs text-slate-800 outline-none focus:ring-2 focus:ring-gold-200"
+                            />
+                            <button
+                              type="submit"
+                              aria-label="שמירת תת־תיאור"
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-gold-500 text-white hover:bg-gold-600"
+                            >
+                              <Check size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQuickEditingSub(false)}
+                              aria-label="ביטול עריכת תת־תיאור"
+                              className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white text-slate-500 ring-1 ring-slate-200 hover:bg-slate-50"
+                            >
+                              <X size={13} />
+                            </button>
+                          </form>
+                        ) : (
+                          <div className="mt-0.5 flex items-center gap-1.5">
+                            {t.subtitle ? (
+                              <p className="truncate text-xs font-semibold text-gold-700">{t.subtitle}</p>
+                            ) : effectiveCanEdit ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuickSubDraft("");
+                                  setQuickEditingSub(true);
+                                }}
+                                className="text-[11px] font-medium text-slate-400 underline-offset-2 hover:text-gold-700 hover:underline"
+                              >
+                                + הוסף תת־תיאור
+                              </button>
+                            ) : null}
+                            {t.subtitle && effectiveCanEdit && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuickSubDraft(t.subtitle || "");
+                                  setQuickEditingSub(true);
+                                }}
+                                aria-label="עריכה מהירה של תת־תיאור השולחן"
+                                title="עריכת תת־תיאור"
+                                className="grid h-6 w-6 shrink-0 place-items-center rounded-md text-slate-400 transition hover:bg-gold-50 hover:text-gold-700"
+                              >
+                                <Pencil size={12} />
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        {reserveSeats > 0 && (
+                          <p className="mt-1 inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800 ring-1 ring-amber-300">
+                            מתוכם {reserveSeats} {reserveSeats === 1 ? "מקום רזרבה" : "מקומות רזרבה"}
+                          </p>
                         )}
                       </div>
                       <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-bold tabular-nums ${STATUS_STYLE[st].chip}`}>
@@ -1736,23 +2384,36 @@ export default function HallMap({
                     )}
                   </div>
 
-                  {canEdit && (
-                    <button
-                      type="button"
-                      disabled={left <= 0}
-                      onClick={() => {
-                        setAddToTableOpen((v) => !v);
-                        setAddSearch("");
-                        setAddCat("all");
-                      }}
-                      className="btn-secondary min-h-11 w-full justify-center text-xs sm:min-h-9"
-                    >
-                      <Plus size={14} />
-                      {left <= 0 ? "השולחן מלא" : "הוסף רשומה לשולחן"}
-                    </button>
+                  {effectiveCanEdit && (
+                    <div className={`grid gap-2 ${tables.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
+                      <button
+                        type="button"
+                        disabled={left <= 0}
+                        onClick={() => {
+                          setAddToTableOpen((v) => !v);
+                          setAddSearch("");
+                          setAddCat("all");
+                          setAddOnlyFits(true);
+                        }}
+                        className="btn-secondary min-h-11 w-full justify-center px-2 text-xs sm:min-h-9"
+                      >
+                        <Plus size={14} />
+                        {left <= 0 ? "השולחן מלא" : "הוסף רשומה"}
+                      </button>
+                      {tables.length > 1 && (
+                        <button
+                          type="button"
+                          onClick={() => setSwapOpen(true)}
+                          className="btn-secondary min-h-11 w-full justify-center px-2 text-xs sm:min-h-9"
+                        >
+                          <ArrowLeftRight size={14} />
+                          החלף שולחן
+                        </button>
+                      )}
+                    </div>
                   )}
 
-                  {addToTableOpen && canEdit && (
+                  {addToTableOpen && effectiveCanEdit && (
                     <div className="space-y-2 rounded-2xl border border-gold-200 bg-gold-50/40 p-2.5">
                       <div className="space-y-1.5">
                         <input
@@ -1762,24 +2423,38 @@ export default function HallMap({
                           aria-label="חיפוש ממתינים להוספה"
                           className="min-h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-gold-400"
                         />
-                        {allCategories.length > 0 && (
-                          <select
-                            value={addCat}
-                            onChange={(e) => setAddCat(e.target.value)}
-                            aria-label="סינון ממתינים להוספה לפי קטגוריה"
-                            className="filter-select min-h-10 w-full text-xs"
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {allCategories.length > 0 && (
+                            <select
+                              value={addCat}
+                              onChange={(e) => setAddCat(e.target.value)}
+                              aria-label="סינון ממתינים להוספה לפי קטגוריה"
+                              className="filter-select min-h-10 min-w-0 flex-1 text-xs"
+                            >
+                              <option value="all">כל הקטגוריות</option>
+                              {allCategories.map((c) => {
+                                const seats = waitingSeatsByCategory.get(c) || 0;
+                                return (
+                                  <option key={c} value={c}>
+                                    {seats > 0 ? `${c} (${seats})` : c}
+                                  </option>
+                                );
+                              })}
+                            </select>
+                          )}
+                          <button
+                            type="button"
+                            aria-pressed={addOnlyFits}
+                            onClick={() => setAddOnlyFits((v) => !v)}
+                            className={`min-h-10 shrink-0 rounded-xl px-2.5 text-[11px] font-bold ring-1 transition ${
+                              addOnlyFits
+                                ? "bg-sage-600 text-white ring-sage-600"
+                                : "bg-white text-slate-600 ring-slate-200 hover:bg-slate-50"
+                            }`}
                           >
-                            <option value="all">כל הקטגוריות</option>
-                            {allCategories.map((c) => {
-                              const seats = waitingSeatsByCategory.get(c) || 0;
-                              return (
-                                <option key={c} value={c}>
-                                  {seats > 0 ? `${c} (${seats})` : c}
-                                </option>
-                              );
-                            })}
-                          </select>
-                        )}
+                            נכנסים (עד {Math.max(0, left)})
+                          </button>
+                        </div>
                       </div>
                       <ul className="max-h-52 space-y-1 overflow-y-auto">
                         {quickAddList.length === 0 ? (
@@ -1831,17 +2506,27 @@ export default function HallMap({
                         const g = guestById[gid];
                         if (!g) return null;
                         const notConfirmed = g.rsvp !== "confirmed";
+                        const isReserve = reserveSet.has(gid);
                         return (
                           <li
                             key={gid}
-                            className={`flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-sm ${
-                              notConfirmed ? "bg-amber-50 ring-1 ring-amber-200" : "bg-slate-50"
+                            className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-sm ${
+                              notConfirmed
+                                ? "bg-amber-50 ring-1 ring-amber-200"
+                                : isReserve
+                                ? "bg-amber-50/85 ring-1 ring-amber-300"
+                                : "bg-slate-50"
                             }`}
                           >
                             <div className="min-w-0 flex-1">
-                              <p className={`truncate font-medium ${notConfirmed ? "text-slate-400 line-through" : "text-slate-800"}`}>
-                                {g.name}{" "}
+                              <p className={`flex flex-wrap items-center gap-1.5 font-medium ${notConfirmed ? "text-slate-400 line-through" : isReserve ? "text-amber-950" : "text-slate-800"}`}>
+                                <span className="truncate">{g.name}</span>
                                 <span className="text-xs text-slate-400">({guestSeats(g)})</span>
+                                {isReserve && !notConfirmed && !effectiveCanEdit && (
+                                  <span className="inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">
+                                    רזרבה
+                                  </span>
+                                )}
                               </p>
                               {g.category && (
                                 <p className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
@@ -1853,8 +2538,23 @@ export default function HallMap({
                                 </p>
                               )}
                             </div>
-                            {canEdit && (
+                            {effectiveCanEdit && (
                               <div className="flex shrink-0 items-center gap-1">
+                                {!notConfirmed && toggleReserve && (
+                                  <button
+                                    type="button"
+                                    onClick={() => toggleReserve(t.id, gid)}
+                                    aria-pressed={isReserve}
+                                    aria-label={isReserve ? `ביטול סימון רזרבה עבור ${g.name}` : `סימון ${g.name} כרזרבה`}
+                                    className={`inline-flex min-h-9 shrink-0 items-center rounded-lg px-2 text-[11px] font-bold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400 sm:min-h-8 ${
+                                      isReserve
+                                        ? "bg-amber-500 text-white shadow-2xs hover:bg-amber-600"
+                                        : "bg-white text-amber-800 ring-1 ring-amber-200 hover:bg-amber-50"
+                                    }`}
+                                  >
+                                    רזרבה
+                                  </button>
+                                )}
                                 {!notConfirmed && tables.length > 1 && (
                                   <SeatingMoveMenu
                                     guestName={g.name}
@@ -1865,6 +2565,22 @@ export default function HallMap({
                                     seatsUsed={seatsUsed}
                                     onSelect={(targetId) => moveGuest(t.id, targetId, gid)}
                                   />
+                                )}
+                                {!notConfirmed && placedTables.length > 1 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAssignGuestId(null);
+                                      setEditMode(false);
+                                      setMovingState({ fromTableId: t.id, guestId: gid });
+                                      if (isMobileViewport) setSheetOpen(false);
+                                    }}
+                                    aria-label={`העברת ${g.name} בלחיצה על המפה`}
+                                    title="העבר בלחיצה על שולחן במפה"
+                                    className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-white text-sage-600 ring-1 ring-sage-200 transition hover:bg-sage-50"
+                                  >
+                                    <MapPin size={14} />
+                                  </button>
                                 )}
                                 <button
                                   type="button"
@@ -1892,10 +2608,16 @@ export default function HallMap({
   );
 
   // --- Mobile bottom sheet peek label ---
-  const peekTitle = activeAssignGuest
+  const peekTitle = hostessMode
+    ? hostessMatch
+      ? `${hostessMatch.guest.name} → ${hostessMatch.table ? hostessMatch.table.name : "טרם שובץ"}`
+      : "מצב דיילת · חיפוש מהיר (קריאה בלבד)"
+    : activeMovingGuest
+    ? `מצב העברה: לחצו על שולחן (${activeMovingGuest.name})`
+    : activeAssignGuest
     ? `מצב שיבוץ: לחצו על שולחן (${activeAssignGuest.name})`
     : selectedTable && panelTab === "table"
-    ? `${selectedTable.name} · ${seatsUsed(selectedTable)}/${tableCapacity(selectedTable.type)}`
+    ? `${selectedTable.name} · ${seatsUsed(selectedTable)}/${tableCapacity(selectedTable)}`
     : editMode
     ? "עריכת סקיצה"
     : `ממתינים לשיבוץ · ${waitingGuests.length} רשומות`;
@@ -1905,7 +2627,7 @@ export default function HallMap({
       {/* Top toolbar row above map */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          {canEdit && (
+          {effectiveCanEdit && (
             <button
               type="button"
               onClick={handleToggleEdit}
@@ -1949,6 +2671,32 @@ export default function HallMap({
               </button>
             </div>
           </div>
+          <button
+            type="button"
+            aria-pressed={showSubtitles}
+            onClick={() => setShowSubtitles((v) => !v)}
+            title="הצגת תת־תיאור השולחן ישירות מתחת לכל שולחן במפה"
+            className={`inline-flex min-h-10 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold transition sm:min-h-9 ${
+              showSubtitles
+                ? "border-gold-400 bg-gold-50 text-gold-700 shadow-2xs"
+                : "border-linen-300 bg-white text-slate-500 hover:bg-linen-50"
+            }`}
+          >
+            <Tag size={13} /> שמות שולחנות
+          </button>
+          <button
+            type="button"
+            aria-pressed={hostessMode}
+            onClick={handleToggleHostess}
+            title="מצב קריאה בלבד ליום האירוע — חיפוש מהיר של שולחן אורח ללא אפשרות עריכה"
+            className={`inline-flex min-h-10 items-center gap-1 rounded-xl border px-2.5 text-xs font-bold transition sm:min-h-9 ${
+              hostessMode
+                ? "border-sage-600 bg-sage-600 text-white shadow-xs"
+                : "border-linen-300 bg-white text-slate-600 hover:bg-linen-50"
+            }`}
+          >
+            <UserCheck size={13} /> {hostessMode ? "יציאה ממצב דיילת" : "מצב דיילת"}
+          </button>
           {editMode && (
             <span className="hidden items-center rounded-full bg-gold-50 px-2.5 py-1 text-[11px] font-semibold text-gold-700 ring-1 ring-gold-200 lg:inline-flex">
               גררו שולחנות ואלמנטים · חיצים לדיוק
@@ -1956,11 +2704,11 @@ export default function HallMap({
           )}
         </div>
 
-        {unplacedTables.length > 0 && !editMode && (
+        {unplacedTables.length > 0 && !editMode && !hostessMode && (
           <button
             type="button"
             onClick={() => {
-              if (canEdit) {
+              if (effectiveCanEdit) {
                 setEditMode(true);
                 setEditSubTab("elements");
                 if (isMobileViewport) setSheetOpen(true);
@@ -2151,7 +2899,7 @@ export default function HallMap({
                     key={d.id}
                     data-decor-id={d.id}
                     transform={`translate(${dx} ${dy})`}
-                    style={{ cursor: editMode && canEdit ? "move" : "default" }}
+                    style={{ cursor: editMode && effectiveCanEdit ? "move" : "default" }}
                   >
                     <g transform={`rotate(${d.rot || 0})`}>
                       {d.kind === "bar" ? (
@@ -2213,33 +2961,40 @@ export default function HallMap({
                 const shape = normalizeTableShape(t.shape, t.type);
                 const finish = normalizeTableFinish(t.finish);
                 const rot = normalizeTableRotation(t.rotation);
-                const cap = tableCapacity(t.type);
+                const cap = tableCapacity(t);
                 const used = seatsUsed(t);
                 const st = tableStatus(t);
                 const slots = getChairSlots(shape, cap);
+                const reserveSet = new Set(Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : []);
+                let reserveSeatsOnTable = 0;
                 const owners = [];
                 for (const gid of t.guestIds || []) {
                   const g = guestById[gid];
                   if (!g) continue;
                   const count = guestSeats(g);
-                  for (let i = 0; i < count; i++) owners.push(g);
+                  const isReserve = reserveSet.has(gid);
+                  if (isReserve) reserveSeatsOnTable += count;
+                  for (let i = 0; i < count; i++) owners.push({ guest: g, isReserve });
                 }
 
                 const isSelected = selectedTableId === t.id;
                 const isHighlighted = highlightTableId === t.id;
                 const isDragOver = dragState?.overTableId === t.id;
-                const fitsActive = activeGuestForFit ? tableFitsGuest(t, activeGuestForFit) : false;
+                const isMovingSource = Boolean(movingState && movingState.fromTableId === t.id);
+                const fitsActive = activeGuestForFit
+                  ? !isMovingSource && tableFitsGuest(t, activeGuestForFit)
+                  : false;
                 const isGroupFilterActive = colorBy === "group" && activeGroupFilter != null && !activeGuestForFit && !editMode;
                 const matchesGroupFilter = isGroupFilterActive
-                  ? owners.some((o) => o.category === activeGroupFilter)
+                  ? owners.some((o) => o.guest.category === activeGroupFilter)
                   : true;
                 const dimmed = (Boolean(activeGuestForFit) && !fitsActive && !isDragOver) || (isGroupFilterActive && !matchesGroupFilter);
                 let dominantGroupColor = null;
                 if (colorBy === "group" && owners.length > 0) {
                   const counts = new Map();
                   for (const o of owners) {
-                    if (!o.category) continue;
-                    counts.set(o.category, (counts.get(o.category) || 0) + 1);
+                    if (!o.guest.category) continue;
+                    counts.set(o.guest.category, (counts.get(o.guest.category) || 0) + 1);
                   }
                   let bestCat = null;
                   let bestCount = 0;
@@ -2293,13 +3048,19 @@ export default function HallMap({
                     }}
                     onPointerEnter={(e) => {
                       if (e.pointerType !== "mouse" || editMode) return;
-                      const names = (t.guestIds || []).map((gid) => guestById[gid]?.name).filter(Boolean);
+                      const names = (t.guestIds || [])
+                        .map((gid) => {
+                          const g = guestById[gid];
+                          if (!g?.name) return null;
+                          return reserveSet.has(gid) ? `${g.name} (רזרבה)` : g.name;
+                        })
+                        .filter(Boolean);
                       setHoverTip({
                         x: e.clientX,
                         y: e.clientY,
                         name: t.name,
                         subtitle: t.subtitle,
-                        occ: `${used}/${cap}`,
+                        occ: reserveSeatsOnTable > 0 ? `${used}/${cap} (${reserveSeatsOnTable} רז')` : `${used}/${cap}`,
                         names,
                       });
                     }}
@@ -2309,7 +3070,7 @@ export default function HallMap({
                     }}
                     onPointerLeave={() => setHoverTip(null)}
                     style={{
-                      cursor: editMode && canEdit ? "move" : "pointer",
+                      cursor: editMode && effectiveCanEdit ? "move" : "pointer",
                       opacity: dimmed ? 0.28 : 1,
                       transition: "opacity 0.2s ease",
                     }}
@@ -2340,9 +3101,16 @@ export default function HallMap({
                           const owner = owners[idx];
                           let fill = "#2a2c31";
                           let stroke = "rgba(255,255,255,0.22)";
+                          let strokeDasharray;
+                          let strokeWidth = 0.7;
                           if (owner) {
-                            if (colorBy === "group") {
-                              fill = categoryColorMap[owner.category] || "#94a3b8";
+                            if (owner.isReserve) {
+                              fill = "#fef3c7";
+                              stroke = "#d97706";
+                              strokeWidth = 1.1;
+                              strokeDasharray = "1.8 1";
+                            } else if (colorBy === "group") {
+                              fill = categoryColorMap[owner.guest.category] || "#94a3b8";
                               stroke = "rgba(0,0,0,0.35)";
                             } else {
                               fill = st === "over" ? "#fb7185" : "#ecd8ae";
@@ -2350,18 +3118,20 @@ export default function HallMap({
                             }
                           }
                           return (
-                            <rect
-                              key={idx}
-                              x="-3.2"
-                              y="-2.8"
-                              width="6.4"
-                              height="5.6"
-                              rx="2"
-                              transform={`translate(${cx.toFixed(2)} ${cy.toFixed(2)}) rotate(${ca})`}
-                              fill={fill}
-                              stroke={stroke}
-                              strokeWidth="0.7"
-                            />
+                            <g key={idx} transform={`translate(${cx.toFixed(2)} ${cy.toFixed(2)}) rotate(${ca})`}>
+                              <rect
+                                x="-3.2"
+                                y="-2.8"
+                                width="6.4"
+                                height="5.6"
+                                rx="2"
+                                fill={fill}
+                                stroke={stroke}
+                                strokeWidth={strokeWidth}
+                                strokeDasharray={strokeDasharray}
+                              />
+                              {owner?.isReserve && <circle r="1.15" fill="#d97706" />}
+                            </g>
                           );
                         })}
                       </g>
@@ -2411,6 +3181,48 @@ export default function HallMap({
                         </text>
                       </g>
                     )}
+
+                    {/* Reserve guest indicator dot (opposite corner from drift dot) */}
+                    {reserveSeatsOnTable > 0 && (
+                      <g transform={`translate(${def.w / 2 + 2} ${-(def.h / 2 + 2)})`}>
+                        <circle r="4.8" fill="#fef3c7" stroke="#d97706" strokeWidth="1.2" strokeDasharray="2 1" />
+                        <text y="2.1" textAnchor="middle" fontSize="6" fontWeight="900" fill="#b45309">
+                          ר
+                        </text>
+                      </g>
+                    )}
+
+                    {/* Optional subtitle pill under table */}
+                    {showSubtitles && t.subtitle && (() => {
+                      const label = String(t.subtitle).trim().slice(0, 14);
+                      const halfH = (rot % 180 === 90 ? def.w : def.h) / 2;
+                      const pillY = halfH + 17;
+                      const pillW = Math.min(76, Math.max(28, label.length * 4.4 + 10));
+                      return (
+                        <g pointerEvents="none" transform={`translate(0 ${pillY})`}>
+                          <rect
+                            x={-pillW / 2}
+                            y="-5.5"
+                            width={pillW}
+                            height="11"
+                            rx="5.5"
+                            fill="rgba(255,253,248,0.93)"
+                            stroke="#d4b475"
+                            strokeWidth="0.7"
+                          />
+                          <text
+                            y="2.3"
+                            textAnchor="middle"
+                            fontFamily="Heebo"
+                            fontSize="6.2"
+                            fontWeight="700"
+                            fill="#334155"
+                          >
+                            {label}
+                          </text>
+                        </g>
+                      );
+                    })()}
                   </g>
                 );
               })}
@@ -2418,7 +3230,7 @@ export default function HallMap({
           </div>
 
           {/* Empty-state 1-click seed CTA */}
-          {placedTables.length === 0 && canEdit && (isAdmin || isOwner) && (
+          {placedTables.length === 0 && effectiveCanEdit && (
             <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center px-4 py-14 sm:p-4">
               <div className="pointer-events-auto w-full max-w-sm rounded-3xl border border-linen-300/90 bg-white/95 p-4 text-center shadow-xl backdrop-blur sm:p-5">
                 <span className="mx-auto mb-2.5 grid h-11 w-11 place-items-center rounded-2xl bg-gold-50 text-gold-700 ring-1 ring-gold-200">
@@ -2474,7 +3286,7 @@ export default function HallMap({
               <input
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="איפה יושב/ת? חיפוש…"
+                placeholder={hostessMode ? "חיפוש אורח…" : "איפה יושב/ת? חיפוש…"}
                 aria-label="חיפוש מוזמן או שולחן במפה"
                 className="min-h-10 w-full rounded-xl border border-slate-200 bg-white/95 pr-8 pl-3 text-sm text-slate-800 shadow-sm backdrop-blur outline-none focus:border-gold-400"
               />
@@ -2508,8 +3320,8 @@ export default function HallMap({
               <button
                 type="button"
                 onClick={() => window.print()}
-                aria-label="הדפסת המפה"
-                title="הדפסת המפה"
+                aria-label="הדפסת מפה ורשימות (PDF)"
+                title="הדפסת מפה ורשימות (PDF)"
                 className="btn-icon hidden h-10 w-10 bg-white/95 sm:inline-grid"
               >
                 <Printer size={16} />
@@ -2526,8 +3338,25 @@ export default function HallMap({
             </div>
           </div>
 
-          {/* Active assign banner on map */}
-          {activeAssignGuest && (
+          {/* Active assign / map-move banner on map */}
+          {activeMovingGuest && movingSourceTable ? (
+            <div className="absolute inset-x-2.5 top-[58px] z-20 mx-auto flex max-w-md items-center justify-between gap-2 rounded-2xl bg-sage-600 px-3 py-2 text-xs font-semibold text-white shadow-lg ring-1 ring-black/10 sm:inset-x-3 sm:top-16 sm:px-3.5">
+              <span className="flex min-w-0 items-center gap-2 leading-snug">
+                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-200" />
+                <span>
+                  מצב העברה: לחצו על שולחן ירוק להעברת{" "}
+                  <strong className="font-bold">{activeMovingGuest.name}</strong> מ־{movingSourceTable.name}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setMovingState(null)}
+                className="min-h-9 shrink-0 rounded-lg bg-white/20 px-3 py-1 font-bold text-white transition hover:bg-white/30"
+              >
+                ביטול
+              </button>
+            </div>
+          ) : activeAssignGuest && (
             <div className="absolute inset-x-2.5 top-[58px] z-20 mx-auto flex max-w-md items-center justify-between gap-2 rounded-2xl bg-sage-600 px-3 py-2 text-xs font-semibold text-white shadow-lg ring-1 ring-black/10 sm:inset-x-3 sm:top-16 sm:px-3.5">
               <span className="flex min-w-0 items-center gap-2 leading-snug">
                 <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-200" />
@@ -2543,6 +3372,69 @@ export default function HallMap({
               >
                 ביטול
               </button>
+            </div>
+          )}
+
+          {/* Mobile Hostess floating result card */}
+          {hostessMode && hostessMatch && isMobileViewport && !sheetOpen && (
+            <div
+              data-testid="hostess-mobile-result-card"
+              className="absolute inset-x-2.5 bottom-3 z-25 rounded-2xl border-2 border-sage-500 bg-white/98 p-3 shadow-xl backdrop-blur"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0 flex-1">
+                  <p className="text-base font-black leading-tight text-slate-900">
+                    {hostessMatch.guest.name}
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span className="rounded-full bg-linen-100 px-2 py-0.5 font-bold text-slate-700 tabular-nums">
+                      {guestSeats(hostessMatch.guest)}{" "}
+                      {guestSeats(hostessMatch.guest) === 1 ? "מקום" : "מקומות"}
+                    </span>
+                    {hostessMatch.isReserve && (
+                      <span className="rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800 ring-1 ring-amber-300">
+                        רזרבה
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setHostessMatch(null)}
+                  aria-label="סגירת כרטיס תוצאה"
+                  className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+              {hostessMatch.table ? (
+                <div className="mt-2.5 flex items-center justify-between gap-2 rounded-xl bg-sage-600 px-3 py-2 text-white">
+                  <div className="min-w-0">
+                    <p className="text-lg font-black leading-none">{hostessMatch.table.name}</p>
+                    {hostessMatch.table.subtitle && (
+                      <p className="mt-0.5 truncate text-[11px] font-semibold text-sage-100">
+                        {hostessMatch.table.subtitle}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedTableId(hostessMatch.table.id);
+                      setSheetOpen(true);
+                    }}
+                    className="min-h-8 shrink-0 rounded-lg bg-white/20 px-2.5 text-[11px] font-bold text-white hover:bg-white/30"
+                  >
+                    יושבי השולחן
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-2 rounded-xl bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 ring-1 ring-amber-200">
+                  {hostessMatch.guest.rsvp === "confirmed"
+                    ? "טרם שובץ לשולחן"
+                    : "טרם אישר הגעה"}
+                </div>
+              )}
             </div>
           )}
 
@@ -2583,6 +3475,7 @@ export default function HallMap({
                 <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-gold-400" />חלקי</span>
                 <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-sage-400" />מלא</span>
                 <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full bg-rose-500" />חריגה</span>
+                <span className="inline-flex items-center gap-1"><span className="h-2.5 w-2.5 rounded-full border border-dashed border-amber-600 bg-amber-100" />רזרבה</span>
               </div>
             ) : seatedStatsByCategory.totalSeatedSeats === 0 ? (
               <p className="max-w-md leading-snug font-medium text-slate-600">
@@ -2717,6 +3610,14 @@ export default function HallMap({
         plan={seedPlan}
         onConfirm={confirmApplySeed}
         onClose={() => setSeedOpen(false)}
+      />
+      <SwapTableModal
+        open={swapOpen}
+        sourceTable={selectedTable}
+        tables={tables}
+        guests={guests}
+        onConfirm={(srcId, dstId, opts) => swapTables?.(srcId, dstId, opts)}
+        onClose={() => setSwapOpen(false)}
       />
       <HallSketchAiModal
         open={aiModalOpen}

@@ -122,6 +122,7 @@ await seatSessionRef.set({ cookie: "seat_cookie_1", eventId: "284821", expired: 
 
 // Mock iPlan server state: inv1 unseated, inv2 at table 6, inv3 at table 6.
 const mockIplanSeating = { inv1: null, inv2: 6, inv3: 6 };
+const mockIplanOptioned = { inv1: 0, inv2: 0, inv3: 0 };
 const seatingWrites = [];
 
 function buildMockSeatingFetch({ cfBlock = false, rotateCookie = false, rejectPlainSeat = false, hiddenPopupGuest = null } = {}) {
@@ -169,9 +170,12 @@ function buildMockSeatingFetch({ cfBlock = false, rotateCookie = false, rejectPl
       const blocks = Object.entries(mapKey)
         .map(([numId, key], idx) => {
           const tbl = mockIplanSeating[key];
+          const opt = mockIplanOptioned[key] || 0;
           const seatedCls = tbl != null ? "seated" : "not_seated";
           const tblText = tbl != null ? String(tbl) : "?";
-          return `<div class=\\'invitation ${seatedCls} unsplitted\\' data-id=\\'${numId}\\' data-needed_seats=\\'2\\'><table><tr><td class=\\'title\\'>${key}</td></tr></table><table class=\\'seatings\\'><tr class=\\'table_seating ${seatedCls}\\' data-id=\\'800${idx + 1}\\' data-needed_seats=\\'2\\'><td class=\\'at_table\\'><span class=\\'table\\'><span class=\\'count\\'>${tblText}</span></span></td></tr></table></div>`;
+          const optBox = opt > 0 ? `<td class=\\'optioned_guests\\'><span class=\\'vmiddle\\'>${opt}</span></td>` : "";
+          const qtip = opt > 0 ? `<div class=\\'qtipContents\\'><span class=\\'lbl\\'>רזרבות:</span><span class=\\'value\\'>${opt}</span></div>` : "";
+          return `<div class=\\'invitation ${seatedCls} unsplitted\\' data-id=\\'${numId}\\' data-needed_seats=\\'2\\'><table><tr><td class=\\'title\\'>${key}</td>${optBox}</tr></table><table class=\\'seatings\\'><tr class=\\'table_seating ${seatedCls}\\' data-id=\\'800${idx + 1}\\' data-needed_seats=\\'2\\'><td class=\\'at_table\\'><span class=\\'table\\'><span class=\\'count\\'>${tblText}</span></span></td><td class=\\'extra_details\\'>${qtip}</td></tr></table></div>`;
         })
         .join("");
       const js = `controller.onAjaxSearchResultsProgress('${blocks}');\ncontroller.onAjaxSearchResults();`;
@@ -201,6 +205,19 @@ function buildMockSeatingFetch({ cfBlock = false, rotateCookie = false, rejectPl
       mockIplanSeating[key] = null;
       seatingWrites.push(`remove:${numId}`);
       const js = `controller.onAjaxInvitationUpdate('${numId}', '<div class=\\'invitation not_seated unsplitted\\' data-id=\\'${numId}\\' data-needed_seats=\\'2\\'><tr class=\\'table_seating not_seated\\' data-id=\\'${remMatch[2]}\\' data-needed_seats=\\'2\\'><td class=\\'at_table\\'><span class=\\'table\\'><span class=\\'count\\'>?</span></span></td></tr></div>');`;
+      return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => js };
+    }
+
+    const optMatch = u.match(/\/invitations\/(\d+)\/table_seatings\/(\d+)\/update_special_marking/);
+    if (optMatch && init.method === "POST") {
+      const numId = optMatch[1];
+      const params = new URLSearchParams(String(init.body || ""));
+      const count = Number(params.get("table_seating[optioned_seats]") || 0);
+      const key = numId === "7001" ? "inv1" : numId === "7002" ? "inv2" : "inv3";
+      mockIplanOptioned[key] = count;
+      seatingWrites.push(`reserve:${numId}=${count}`);
+      const inner = count > 0 ? `<div class=\\'table_seating\\'><span class=\\'count\\'>${count}</span></div>` : "";
+      const js = `var html = $('<div class=\\'renderer special_marking\\'>${inner}</div>'); apiDataGrid.onAjaxUpdateRows([${numId}], html); $.bsRemoteModal.hide();`;
       return { status: 200, ok: true, headers: { get: () => null, getSetCookie: () => [] }, text: async () => js };
     }
 
@@ -365,6 +382,41 @@ check(
     seatRes.moveCount === 1 &&
     mockIplanSeating.inv2 === 5 &&
     JSON.stringify(seatingWrites) === JSON.stringify(["remove:7002", "seat-422-plain:7002", "seat:7002->5"])
+);
+
+// 3c. Per-guest reserve sync: mark guest 2 as reserve -> set_reserve=2, then remove -> clears reserve=0!
+await seatWedding.collection("tables").doc("10").update({ deletedAt: null, guestIds: [2], reserveGuestIds: [2] });
+mockIplanSeating.inv1 = null;
+mockIplanSeating.inv2 = 5;
+mockIplanSeating.inv3 = null;
+mockIplanOptioned.inv2 = 0;
+seatingWrites.length = 0;
+seatRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch(),
+});
+check(
+  `server sync sends update_special_marking(2) when guest is marked as reserve (res=${JSON.stringify({ ok: seatRes.ok, reserveCount: seatRes.reserveCount, err: seatRes.error, firstError: seatRes.firstError, opt: mockIplanOptioned.inv2, writes: seatingWrites, exact: seatRes.audit?.exactMatch, discs: seatRes.audit?.discrepancies })})`,
+  seatRes.ok === true &&
+    seatRes.reserveCount === 1 &&
+    mockIplanOptioned.inv2 === 2 &&
+    seatRes.audit?.exactMatch === true &&
+    JSON.stringify(seatingWrites) === JSON.stringify(["reserve:7002=2"])
+);
+
+await seatWedding.collection("tables").doc("10").update({ guestIds: [], reserveGuestIds: [] });
+seatingWrites.length = 0;
+seatRes = await runIplanSeatingServerSync(env, seatWeddingId, {
+  ...fastOpts,
+  fetchImpl: buildMockSeatingFetch(),
+});
+check(
+  "removing a reserve guest removes from table AND resets optioned_seats=0",
+  seatRes.ok === true &&
+    seatRes.removeCount === 1 &&
+    mockIplanSeating.inv2 === null &&
+    mockIplanOptioned.inv2 === 0 &&
+    JSON.stringify(seatingWrites) === JSON.stringify(["remove:7002", "reserve:7002=0"])
 );
 
 // 4. Cloudflare 403 challenge reports cloudflare_blocked WITHOUT expiring serverSession

@@ -62,6 +62,7 @@ check("parseSketchTables reads tables from sketch_shape data-init_model JSON", (
     shapeId: "13786877",
     seatsCount: 12,
     seatedCount: 2,
+    seatedOptionedCount: 0,
     name: "שולחן מרובע 12",
   });
   assert.equal(tables[1].num, 35);
@@ -589,6 +590,80 @@ check("auditSeatingParity catches unconfirmed, duplicate seating/tableNum, capac
     "must flag dangling_guest_id"
   );
   assert.ok(audit.summary.otherIssueCount >= 5);
+});
+
+check("reserve parsing, signature, reconcile set_reserve/assign/remove, and audit reserve_mismatch work end-to-end", () => {
+  const parsers = loadSeatingParsers();
+
+  // 1) Sketch parses seated_optioned_guests_count
+  const sketchHtml = `<g class="sketch_shape" data-init_model="{&quot;id&quot;:&quot;13786909&quot;,&quot;table_id&quot;:9304227,&quot;table&quot;:{&quot;id&quot;:9304227,&quot;num&quot;:1,&quot;seats_count&quot;:12,&quot;seated_total_guests_count&quot;:4,&quot;seated_optioned_guests_count&quot;:2}}"></g>`;
+  const parsedTables = parsers.parseSketchTables(sketchHtml);
+  assert.equal(parsedTables[0].seatedOptionedCount, 2);
+
+  // 2) filter_invitations parses optioned_guests & qtip רזרבות
+  const filterJs = `controller.onAjaxSearchResultsProgress('<div class=\\'invitation seated unsplitted\\' data-id=\\'69466564\\' data-needed_seats=\\'2\\'><table><tr><td class=\\'title\\'>אורח רזרבה</td><td class=\\'optioned_guests\\'><a class=\\'optioned_box\\'><span class=\\'vmiddle\\'>2</span></a></td></tr></table><table class=\\'seatings\\'><tr class=\\'table_seating seated\\' data-id=\\'37419413\\' data-needed_seats=\\'2\\'><td class=\\'at_table\\'><span class=\\'table\\'><span class=\\'count\\'>1</span></span></td><td class=\\'extra_details\\'><div class=\\'qtipContents\\'><div class=\\'row\\'><span class=\\'lbl\\'>רזרבות:</span><span class=\\'value\\'>2</span></div></div></td></tr></table></div>');\ncontroller.onAjaxSearchResults();`;
+  const parsedPage = parsers.parseFilterInvitationsPage(filterJs);
+  assert.equal(parsedPage.items[0].optionedSeats, 2);
+  assert.equal(parsedPage.items[0].entries[0].optionedSeats, 2);
+
+  // 3) update_special_marking response parser handles both set (2) and clear (0)
+  const setJs = `var newTableHtml = $('<div class=\\'renderer special_marking\\'>\\n<div class=\\'table_seating\\'>\\n<span class=\\'count\\'>2</span>\\n</div>\\n</div>'); apiDataGrid.onAjaxUpdateRows([69466564], newTableHtml); $.bsRemoteModal.hide();`;
+  const clearJs = `var newTableHtml = $('<div class=\\'renderer special_marking\\'>\\n</div>'); apiDataGrid.onAjaxUpdateRows([69466564], newTableHtml); $.bsRemoteModal.hide();`;
+  assert.deepEqual(parsers.parseUpdateSpecialMarkingResponse(setJs), { ok: true, optionedSeats: 2 });
+  assert.deepEqual(parsers.parseUpdateSpecialMarkingResponse(clearJs), { ok: true, optionedSeats: 0 });
+
+  // 4) Signature invalidates when reserveGuestIds or capacity changes
+  const guests = [
+    { id: 1, name: "אורח רזרבה", phone: "050-1111111", seats: 2, attendingCount: 2, rsvp: "confirmed" },
+    { id: 2, name: "אורח רגיל", phone: "050-2222222", seats: 2, attendingCount: 2, rsvp: "confirmed" },
+  ];
+  const baseTables = [{ id: 1, name: "שולחן 1", type: "standard", guestIds: [1, 2], reserveGuestIds: [] }];
+  const withReserve = [{ id: 1, name: "שולחן 1", type: "standard", guestIds: [1, 2], reserveGuestIds: [1] }];
+  const withCap10 = [{ id: 1, name: "שולחן 1", type: "standard", capacity: 10, guestIds: [1, 2], reserveGuestIds: [] }];
+  assert.notEqual(computeSeatingSignature(guests, baseTables), computeSeatingSignature(guests, withReserve));
+  assert.notEqual(computeSeatingSignature(guests, baseTables), computeSeatingSignature(guests, withCap10));
+
+  // 5) Reconcile & Audit detect reserve_mismatch and emit set_reserve
+  const iplanState = {
+    tables: [{ num: 1, tableId: "t1", shapeId: "s1", seatsCount: 12, seatedCount: 4, seatedOptionedCount: 0, name: "" }],
+    gridInvitations: [
+      { invitationId: "i1", name: "אורח רזרבה", invited: 2, phones: ["050-1111111"] },
+      { invitationId: "i2", name: "אורח רגיל", invited: 2, phones: ["050-2222222"] },
+    ],
+    seatings: [
+      { invitationId: "i1", neededSeats: 2, optionedSeats: 0, seated: true, splitted: false, entries: [{ tableSeatingId: "ts1", seated: true, neededSeats: 2, optionedSeats: 0, tableNum: 1 }] },
+      { invitationId: "i2", neededSeats: 2, optionedSeats: 0, seated: true, splitted: false, entries: [{ tableSeatingId: "ts2", seated: true, neededSeats: 2, optionedSeats: 0, tableNum: 1 }] },
+    ],
+  };
+
+  const driftAudit = auditSeatingParity({ guests, tables: withReserve, iplanState });
+  assert.equal(driftAudit.exactMatch, false);
+  assert.equal(driftAudit.summary.reserveMismatchCount, 1);
+  assert.equal(driftAudit.summary.fixableCount, 1);
+  assert.equal(driftAudit.tableSummaries[0].ourReserveSeats, 2);
+  assert.equal(driftAudit.tableSummaries[0].iplanReserveSeats, 0);
+
+  const plan = reconcileSeatingPush({ guests, tables: withReserve, iplanState, includeRemovals: true });
+  assert.equal(plan.stats.reserveCount, 1);
+  assert.equal(plan.operations[0].kind, "set_reserve");
+  assert.equal(plan.operations[0].toOptionedSeats, 2);
+  assert.ok(formatSeatingOpLabel(plan.operations[0]).includes("רזרבה"));
+
+  // Once iPlan matches reserve=2, both audit and reconcile report 0 diffs!
+  iplanState.seatings[0].optionedSeats = 2;
+  iplanState.seatings[0].entries[0].optionedSeats = 2;
+  iplanState.tables[0].seatedOptionedCount = 2;
+  const cleanAudit = auditSeatingParity({ guests, tables: withReserve, iplanState });
+  assert.equal(cleanAudit.exactMatch, true);
+  assert.equal(cleanAudit.summary.reserveMismatchCount, 0);
+  const cleanPlan = reconcileSeatingPush({ guests, tables: withReserve, iplanState, includeRemovals: true });
+  assert.equal(cleanPlan.stats.totalOperations, 0);
+
+  // Removing a guest who was reserve in iPlan flags currentOptionedSeats=2 so writer clears it to 0
+  const unseatedTables = [{ id: 1, name: "שולחן 1", type: "standard", guestIds: [2], reserveGuestIds: [] }];
+  const removePlan = reconcileSeatingPush({ guests, tables: unseatedTables, iplanState, includeRemovals: true });
+  assert.equal(removePlan.removes.length, 1);
+  assert.equal(removePlan.removes[0].currentOptionedSeats, 2);
 });
 
 console.log(`\niPlan seating push checks: ${passed} passed, ${failed} failed\n`);

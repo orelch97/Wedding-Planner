@@ -101,6 +101,7 @@
           shapeId,
           seatsCount: Number(obj.table.seats_count) || 12,
           seatedCount: Number(obj.table.seated_total_guests_count) || 0,
+          seatedOptionedCount: Number(obj.table.seated_optioned_guests_count) || 0,
           name: String(obj.name || ""),
         });
       }
@@ -123,6 +124,7 @@
           shapeId,
           seatsCount: capText ? Number(capText[2]) : 12,
           seatedCount: capText ? Number(capText[1]) : 0,
+          seatedOptionedCount: 0,
           name: "",
         });
       }
@@ -192,6 +194,13 @@
     return stripTags(withoutQtip);
   }
 
+  function parseOptionedSeatsFromHtml(fragment) {
+    const src = String(fragment ?? "");
+    const qtipMatch = src.match(/רזרבות\s*:\s*<\/span>\s*<span[^>]*class=["'][^"']*\bvalue\b[^"']*["'][^>]*>\s*(\d+)\s*<\/span>/i);
+    if (qtipMatch) return Number(qtipMatch[1]);
+    return null;
+  }
+
   function parseInvitationBlock(blockHtml, headerAttrs = "") {
     const classes = headerAttrs.match(/class=["']([^"']*)["']/i)?.[1] || "";
     const classTokens = classes.split(/\s+/).filter(Boolean);
@@ -203,9 +212,14 @@
     const splitted = !classTokens.includes("unsplitted") && classTokens.includes("splitted");
     const name = extractInvitationTitle(blockHtml);
 
+    const optBoxMatch = blockHtml.match(/<td[^>]*class=["'][^"']*\boptioned_guests\b[^"']*["'][^>]*>([\s\S]*?)<\/td>/i);
+    const optNumMatch = optBoxMatch?.[1]?.match(/<span[^>]*class=["'][^"']*\bvmiddle\b[^"']*["'][^>]*>\s*(\d+)\s*<\/span>/i);
+    const invOptionedSeats = optNumMatch ? Number(optNumMatch[1]) : 0;
+
     const entries = [];
     const trRegex = /<tr([^>]*class=["'][^"']*\btable_seating\b[^"']*["'][^>]*)>([\s\S]*?)<\/tr>/gi;
-    for (const trMatch of blockHtml.matchAll(trRegex)) {
+    const trMatches = Array.from(blockHtml.matchAll(trRegex));
+    for (const trMatch of trMatches) {
       const trAttrs = trMatch[1] || "";
       const trBody = trMatch[2] || "";
       const trClasses = (trAttrs.match(/class=["']([^"']*)["']/i)?.[1] || "").split(/\s+/);
@@ -225,18 +239,31 @@
       const tableNumRaw = atTableMatch?.[1]?.match(/<span[^>]*class=["'][^"']*\bcount\b[^"']*["'][^>]*>\s*(\d+)\s*<\/span>/i)?.[1];
       const tableNum = tableNumRaw != null ? Number(tableNumRaw) : null;
 
+      const parsedEntryOpt = parseOptionedSeatsFromHtml(trBody);
+      const entryOptionedSeats =
+        parsedEntryOpt != null
+          ? parsedEntryOpt
+          : trMatches.length === 1
+          ? invOptionedSeats
+          : 0;
+
       entries.push({
         tableSeatingId,
         seated: entrySeated,
         neededSeats: entrySeats,
+        optionedSeats: Number.isFinite(entryOptionedSeats) ? entryOptionedSeats : 0,
         tableNum: Number.isFinite(tableNum) ? tableNum : null,
       });
     }
+
+    const totalOptionedFromEntries = entries.reduce((sum, e) => sum + (Number(e.optionedSeats) || 0), 0);
+    const optionedSeats = Math.max(invOptionedSeats, totalOptionedFromEntries);
 
     return {
       invitationId,
       name,
       neededSeats,
+      optionedSeats,
       seated,
       splitted,
       entries,
@@ -367,6 +394,28 @@
     return { tableNum, seatedGuests };
   }
 
+  function parseUpdateSpecialMarkingResponse(jsText) {
+    const raw = String(jsText ?? "");
+    const html = unescapeRailsJs(raw);
+    const ok =
+      raw.includes("onAjaxUpdateRows") ||
+      raw.includes("onAjaxInvitationUpdate") ||
+      raw.includes("bsRemoteModal.hide");
+    let optionedSeats = null;
+    const gridCountMatch = html.match(/<div[^>]*class=["'][^"']*\brenderer\s+special_marking\b[^"']*["'][^>]*>\s*<div[^>]*class=["'][^"']*\btable_seating\b[^"']*["'][^>]*>\s*<span[^>]*class=["'][^"']*\bcount\b[^"']*["'][^>]*>\s*(\d+)\s*<\/span>/i);
+    if (gridCountMatch) {
+      optionedSeats = Number(gridCountMatch[1]);
+    } else {
+      const qtipOpt = parseOptionedSeatsFromHtml(html);
+      if (qtipOpt != null) {
+        optionedSeats = qtipOpt;
+      } else if (/<div[^>]*class=["'][^"']*\brenderer\s+special_marking\b[^"']*["'][^>]*>\s*<\/div>/i.test(html)) {
+        optionedSeats = 0;
+      }
+    }
+    return { ok, optionedSeats };
+  }
+
   const api = {
     decodeHtmlEntities,
     unescapeRailsJs,
@@ -378,6 +427,7 @@
     parseSeatOnTableResponse,
     parseRemoveFromTableResponse,
     parseTablePopupResponse,
+    parseUpdateSpecialMarkingResponse,
   };
   root.__wpIplanSeatingParsers = api;
   if (typeof module !== "undefined" && module.exports) {

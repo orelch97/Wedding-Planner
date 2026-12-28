@@ -33,6 +33,7 @@ export const DISCREPANCY_KIND_LABELS = {
   duplicate_table_number: "מספר שולחן כפול",
   table_capacity_mismatch: "אי־התאמה בקיבולת שולחן",
   table_total_mismatch: "פער בסך כיסאות השולחן",
+  reserve_mismatch: "אי־התאמה בסימון רזרבה",
   unverifiable: "דורש בדיקה ידנית",
 };
 
@@ -53,7 +54,12 @@ function effectiveGuestSeats(guest) {
 }
 
 function ourTableCapacity(table) {
-  return table?.type === "knight" ? 24 : 12;
+  const raw = table?.capacity;
+  if (raw != null && raw !== "") {
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= 2 && n <= 48) return n;
+  }
+  return table?.type === "knight" || table?.shape === "knight" ? 24 : 12;
 }
 
 /**
@@ -113,6 +119,10 @@ export function computeSeatingSignature(guests = [], tables = []) {
   for (const t of sortedTables) {
     const num = extractTableNumber(t?.name);
     const tableKey = num != null ? `#${num}` : `name:${String(t?.name || "").trim()}`;
+    const cap = ourTableCapacity(t);
+    const reserveSet = new Set(
+      (Array.isArray(t?.reserveGuestIds) ? t.reserveGuestIds : []).map((id) => String(id))
+    );
     const guestTokens = [];
     const seenGids = new Set();
     for (const rawId of t?.guestIds || []) {
@@ -127,10 +137,11 @@ export function computeSeatingSignature(guests = [], tables = []) {
       const seats = effectiveGuestSeats(g);
       const phones = phoneKeys(g?.phone).sort().join(",");
       const name = normalizeGuestName(g?.name);
-      guestTokens.push(`${key}:${seats}:${phones}:${name}`);
+      const resFlag = reserveSet.has(key) ? "R" : "N";
+      guestTokens.push(`${key}:${seats}:${phones}:${name}:${resFlag}`);
     }
     guestTokens.sort();
-    parts.push(`${tableKey}=[${guestTokens.join("|")}]`);
+    parts.push(`${tableKey}:cap=${cap}=[${guestTokens.join("|")}]`);
   }
 
   const canonical = parts.join(";");
@@ -138,7 +149,7 @@ export function computeSeatingSignature(guests = [], tables = []) {
 }
 
 function compareOps(a, b) {
-  const order = { remove: 0, move: 1, assign: 2 };
+  const order = { remove: 0, move: 1, assign: 2, set_reserve: 3 };
   const byKind = (order[a.kind] ?? 9) - (order[b.kind] ?? 9);
   if (byKind !== 0) return byKind;
   const ta = a.toTableNum ?? a.fromTableNum ?? 0;
@@ -152,13 +163,14 @@ function compareDiscrepancies(a, b) {
     wrong_table: 0,
     missing_in_iplan: 1,
     extra_in_iplan: 2,
-    seat_mismatch: 3,
-    duplicate_our_seating: 4,
-    unconfirmed_seated: 5,
-    duplicate_table_number: 6,
-    table_capacity_mismatch: 7,
-    table_total_mismatch: 8,
-    unverifiable: 9,
+    reserve_mismatch: 3,
+    seat_mismatch: 4,
+    duplicate_our_seating: 5,
+    unconfirmed_seated: 6,
+    duplicate_table_number: 7,
+    table_capacity_mismatch: 8,
+    table_total_mismatch: 9,
+    unverifiable: 10,
   };
   const byKind = (order[a.kind] ?? 99) - (order[b.kind] ?? 99);
   if (byKind !== 0) return byKind;
@@ -174,9 +186,18 @@ function compareDiscrepancies(a, b) {
 export function formatSeatingOpLabel(op) {
   if (!op) return "";
   const who = op.guestName || op.iplanName || `הזמנה ${op.invitationId}`;
-  if (op.kind === "assign") return `שיבוץ ${who} ← שולחן ${op.toTableNum}`;
-  if (op.kind === "move") return `העברה ${who}: שולחן ${op.fromTableNum} ← שולחן ${op.toTableNum}`;
+  if (op.kind === "assign") {
+    return `שיבוץ ${who} ← שולחן ${op.toTableNum}${op.isReserve ? " (רזרבה)" : ""}`;
+  }
+  if (op.kind === "move") {
+    return `העברה ${who}: שולחן ${op.fromTableNum} ← שולחן ${op.toTableNum}${op.isReserve ? " (רזרבה)" : ""}`;
+  }
   if (op.kind === "remove") return `הסרה ${who} משולחן ${op.fromTableNum}`;
+  if (op.kind === "set_reserve") {
+    return op.toOptionedSeats > 0
+      ? `סימון ${who} כרזרבה בשולחן ${op.toTableNum}`
+      : `ביטול סימון רזרבה עבור ${who} בשולחן ${op.toTableNum}`;
+  }
   return who;
 }
 
@@ -201,6 +222,7 @@ function prepareSeatingContext({ guests = [], tables = [], iplanState } = {}) {
       shapeId: String(t.shapeId),
       seatsCount: parseSeatCount(t.seatsCount, 12),
       seatedCount: parseSeatCount(t.seatedCount, 0),
+      seatedOptionedCount: parseSeatCount(t.seatedOptionedCount, 0),
       name: String(t.name || ""),
     };
     iplanTableByNum.set(num, normalized);
@@ -219,6 +241,7 @@ function prepareSeatingContext({ guests = [], tables = [], iplanState } = {}) {
       invited,
       phones: Array.isArray(g.phones) ? g.phones : [],
       neededSeats: invited,
+      optionedSeats: 0,
       seated: false,
       splitted: false,
       syntheticFromPopup: false,
@@ -235,20 +258,25 @@ function prepareSeatingContext({ guests = [], tables = [], iplanState } = {}) {
       invited: rawNeeded != null ? rawNeeded : 1,
       phones: [],
       neededSeats: rawNeeded != null ? rawNeeded : 1,
+      optionedSeats: 0,
       seated: false,
       splitted: false,
       syntheticFromPopup: false,
       entries: [],
     };
+    const nextEntries = Array.isArray(s.entries)
+      ? s.entries.map((e) => ({ ...e, optionedSeats: parseSeatCount(e.optionedSeats, 0) }))
+      : [];
+    const entryOptSum = nextEntries.reduce((sum, e) => sum + (Number(e.optionedSeats) || 0), 0);
+    const invOpt = Math.max(parseSeatCount(s.optionedSeats, 0), entryOptSum);
     invById.set(id, {
       ...prev,
       name: prev.name || String(s.name || ""),
       neededSeats: rawNeeded != null ? rawNeeded : prev.neededSeats,
+      optionedSeats: invOpt,
       seated: Boolean(s.seated),
       splitted: Boolean(s.splitted),
-      entries: Array.isArray(s.entries)
-        ? s.entries.map((e) => ({ ...e }))
-        : [],
+      entries: nextEntries,
     });
   }
 
@@ -340,6 +368,7 @@ function prepareSeatingContext({ guests = [], tables = [], iplanState } = {}) {
   const ourTableByGuestId = new Map();
   const ourTablesByGuestId = new Map();
   const ourTablesByNum = new Map();
+  const ourReserveGuestKeys = new Set();
   const danglingGuestEntries = [];
 
   for (const t of tables) {
@@ -353,6 +382,9 @@ function prepareSeatingContext({ guests = [], tables = [], iplanState } = {}) {
       arr.push(t);
     }
 
+    const reserveSet = new Set(
+      (Array.isArray(t?.reserveGuestIds) ? t.reserveGuestIds : []).map((id) => String(id))
+    );
     const seenInThisTable = new Set();
     for (const gid of t.guestIds || []) {
       const gKey = String(gid);
@@ -362,6 +394,7 @@ function prepareSeatingContext({ guests = [], tables = [], iplanState } = {}) {
       }
       if (!ourTableByGuestId.has(gid)) {
         ourTableByGuestId.set(gid, t);
+        if (reserveSet.has(gKey)) ourReserveGuestKeys.add(gKey);
       }
       if (!seenInThisTable.has(gKey)) {
         seenInThisTable.add(gKey);
@@ -442,6 +475,7 @@ function prepareSeatingContext({ guests = [], tables = [], iplanState } = {}) {
     ourTableByGuestId,
     ourTablesByGuestId,
     ourTablesByNum,
+    ourReserveGuestKeys,
     danglingGuestEntries,
     matchedGuestsByInvId,
     guestMatchInfo,
@@ -469,6 +503,7 @@ export function reconcileSeatingPush({
     iplanTableByNum,
     invById,
     ourTableByGuestId,
+    ourReserveGuestKeys,
     matchedGuestsByInvId,
     guestMatchInfo,
     unmatchedSeatedGuests,
@@ -485,6 +520,7 @@ export function reconcileSeatingPush({
   const assigns = [];
   const moves = [];
   const removes = [];
+  const reserves = [];
   const unchanged = [];
   const keptInIplan = [];
   const handledInvIds = new Set();
@@ -552,14 +588,51 @@ export function reconcileSeatingPush({
         continue;
       }
 
+      const isReserve = ourReserveGuestKeys.has(String(guest.id));
+      const desiredOptionedSeats = isReserve ? Math.min(guestSeats, inv.neededSeats || guestSeats) : 0;
+      const currentOptionedSeats = parseSeatCount(
+        currentEntry?.optionedSeats ?? inv.entries[0]?.optionedSeats ?? inv.optionedSeats,
+        0
+      );
+
       if (currentTableNum === targetTable.num) {
-        unchanged.push({
-          guestId: guest.id,
-          guestName: guest.name,
-          invitationId: invId,
-          tableNum: targetTable.num,
-          seats: guestSeats,
-        });
+        if (currentOptionedSeats === desiredOptionedSeats) {
+          unchanged.push({
+            guestId: guest.id,
+            guestName: guest.name,
+            invitationId: invId,
+            tableNum: targetTable.num,
+            seats: guestSeats,
+            isReserve,
+          });
+        } else if (currentEntry?.tableSeatingId) {
+          reserves.push({
+            kind: "set_reserve",
+            guestId: guest.id,
+            guestName: guest.name,
+            invitationId: invId,
+            iplanName: inv.name,
+            tableSeatingId: currentEntry.tableSeatingId,
+            tableNum: targetTable.num,
+            fromTableNum: targetTable.num,
+            toTableNum: targetTable.num,
+            fromOptionedSeats: currentOptionedSeats,
+            toOptionedSeats: desiredOptionedSeats,
+            isReserve: desiredOptionedSeats > 0,
+            seats: guestSeats,
+            iplanNeededSeats: inv.neededSeats,
+          });
+        } else {
+          skipped.push({
+            guestId: guest.id,
+            guestName: guest.name,
+            invitationId: invId,
+            iplanName: inv.name,
+            ourTableName: ourTable.name,
+            reason: "missing_iplan_table",
+            reasonLabel: SKIP_REASON_LABELS.missing_iplan_table,
+          });
+        }
       } else if (currentTableNum == null) {
         const reusableSeatingId = inv.entries.find((e) => e.tableSeatingId)?.tableSeatingId || null;
         assigns.push({
@@ -574,6 +647,9 @@ export function reconcileSeatingPush({
           seats: guestSeats,
           iplanNeededSeats: inv.neededSeats,
           existingTableSeatingId: reusableSeatingId,
+          isReserve,
+          currentOptionedSeats,
+          targetOptionedSeats: desiredOptionedSeats,
         });
       } else {
         if (!currentEntry?.tableSeatingId || !currentTable) {
@@ -602,6 +678,9 @@ export function reconcileSeatingPush({
           toShapeId: targetTable.shapeId,
           seats: guestSeats,
           iplanNeededSeats: inv.neededSeats,
+          isReserve,
+          currentOptionedSeats,
+          targetOptionedSeats: desiredOptionedSeats,
         });
       }
       continue;
@@ -631,6 +710,7 @@ export function reconcileSeatingPush({
         fromTableNum: currentTable.num,
         fromTableId: currentTable.tableId,
         fromTableSeatingId: currentEntry.tableSeatingId,
+        currentOptionedSeats: parseSeatCount(currentEntry.optionedSeats ?? inv.optionedSeats, 0),
         seats: inv.neededSeats,
         iplanNeededSeats: inv.neededSeats,
         matched: true,
@@ -659,6 +739,7 @@ export function reconcileSeatingPush({
       fromTableNum: currentTable.num,
       fromTableId: currentTable.tableId,
       fromTableSeatingId: currentEntry.tableSeatingId,
+      currentOptionedSeats: parseSeatCount(currentEntry.optionedSeats ?? inv.optionedSeats, 0),
       seats: inv.neededSeats,
       iplanNeededSeats: inv.neededSeats,
       matched: false,
@@ -667,7 +748,7 @@ export function reconcileSeatingPush({
     else keptInIplan.push(record);
   }
 
-  const operations = [...removes, ...moves, ...assigns].sort(compareOps);
+  const operations = [...removes, ...moves, ...assigns, ...reserves].sort(compareOps);
 
   // Project final seat occupancy per table using iPlan's current seated counts.
   const projectedByNum = new Map();
@@ -704,6 +785,7 @@ export function reconcileSeatingPush({
     assigns,
     moves,
     removes,
+    reserves,
     unchanged,
     keptInIplan,
     skipped,
@@ -713,6 +795,7 @@ export function reconcileSeatingPush({
       assignCount: assigns.length,
       moveCount: moves.length,
       removeCount: removes.length,
+      reserveCount: reserves.length,
       unchangedCount: unchanged.length,
       keptInIplanCount: keptInIplan.length,
       skippedCount: skipped.length,
@@ -736,6 +819,7 @@ export function auditSeatingParity({ guests = [], tables = [], iplanState } = {}
     ourTableByGuestId,
     ourTablesByGuestId,
     ourTablesByNum,
+    ourReserveGuestKeys,
     danglingGuestEntries,
     matchedGuestsByInvId,
     guestMatchInfo,
@@ -756,6 +840,8 @@ export function auditSeatingParity({ guests = [], tables = [], iplanState } = {}
         iplanRecords: 0,
         ourSeats: 0,
         iplanSeats: 0,
+        ourReserveSeats: 0,
+        iplanReserveSeats: 0,
         issueCount: 0,
         exactMatch: true,
       };
@@ -788,6 +874,9 @@ export function auditSeatingParity({ guests = [], tables = [], iplanState } = {}
     if (s) {
       s.ourRecords++;
       s.ourSeats += seats;
+      if (ourReserveGuestKeys.has(String(guest.id))) {
+        s.ourReserveSeats += seats;
+      }
     }
   }
 
@@ -804,6 +893,7 @@ export function auditSeatingParity({ guests = [], tables = [], iplanState } = {}
       if (s) {
         s.iplanRecords++;
         s.iplanSeats += parseSeatCount(e.neededSeats, invSeats);
+        s.iplanReserveSeats += parseSeatCount(e.optionedSeats, 0);
       }
     }
   }
@@ -1196,7 +1286,40 @@ export function auditSeatingParity({ guests = [], tables = [], iplanState } = {}
           [ourTableNum]
         );
       } else {
-        matchedRecords++;
+        const ourIsReserve = ourReserveGuestKeys.has(String(guest.id));
+        const expectedOptioned = ourIsReserve ? Math.min(ourSeats, iplanSeats) : 0;
+        const primaryEntry = seatedEntries[0] || null;
+        const currentOptioned = parseSeatCount(
+          primaryEntry?.optionedSeats ?? inv.optionedSeats,
+          0
+        );
+        if (currentOptioned !== expectedOptioned) {
+          pushDiscrepancy(
+            {
+              kind: "reserve_mismatch",
+              reason: ourIsReserve ? "missing_reserve_in_iplan" : "extra_reserve_in_iplan",
+              reasonLabel: ourIsReserve
+                ? `בשולחן ${ourTableNum} מסומן אצלנו כרזרבה (${expectedOptioned}), אך ב־iPlan רזרבות=${currentOptioned}`
+                : `בשולחן ${ourTableNum} אינו רזרבה אצלנו, אך ב־iPlan מסומן כרזרבה (${currentOptioned})`,
+              guestId: guest.id,
+              guestName: String(guest.name || ""),
+              invitationId: invId,
+              iplanName: String(inv.name || ""),
+              ourTableNum,
+              ourTableName: String(ourTable.name || ""),
+              iplanTableNum: primaryIplanNum,
+              iplanTableNums,
+              ourSeats,
+              iplanSeats,
+              ourIsReserve,
+              ourOptionedSeats: expectedOptioned,
+              iplanOptionedSeats: currentOptioned,
+            },
+            [ourTableNum]
+          );
+        } else {
+          matchedRecords++;
+        }
       }
       continue;
     }
@@ -1317,6 +1440,7 @@ export function auditSeatingParity({ guests = [], tables = [], iplanState } = {}
   let missingCount = 0;
   let wrongTableCount = 0;
   let extraCount = 0;
+  let reserveMismatchCount = 0;
   let unverifiableCount = 0;
   let seatMismatchCount = 0;
   let otherIssueCount = 0;
@@ -1324,6 +1448,7 @@ export function auditSeatingParity({ guests = [], tables = [], iplanState } = {}
     if (d.kind === "missing_in_iplan") missingCount++;
     else if (d.kind === "wrong_table") wrongTableCount++;
     else if (d.kind === "extra_in_iplan") extraCount++;
+    else if (d.kind === "reserve_mismatch") reserveMismatchCount++;
     else if (d.kind === "seat_mismatch") seatMismatchCount++;
     else if (d.kind === "unverifiable") unverifiableCount++;
     else otherIssueCount++;
@@ -1345,10 +1470,11 @@ export function auditSeatingParity({ guests = [], tables = [], iplanState } = {}
       missingCount,
       wrongTableCount,
       extraCount,
+      reserveMismatchCount,
       unverifiableCount,
       seatMismatchCount,
       otherIssueCount,
-      fixableCount: missingCount + wrongTableCount + extraCount,
+      fixableCount: missingCount + wrongTableCount + extraCount + reserveMismatchCount,
     },
     discrepancies,
     tableSummaries,

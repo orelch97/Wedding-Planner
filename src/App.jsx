@@ -6084,6 +6084,7 @@ function Seating({
   const effectiveView = canUseHallMap ? seatingView : "cards";
   const [newTable, setNewTable] = useState({ name: "", subtitle: "", type: "standard" });
   const [search, setSearch] = useState("");
+  const [cardsSearch, setCardsSearch] = useState("");
   const [catFilter, setCatFilter] = useState("all");
   const [pickerTableId, setPickerTableId] = useState(null);
   const [iplanPushOpen, setIplanPushOpen] = useState(false);
@@ -6112,6 +6113,66 @@ function Seating({
     () => [...tables].sort(compareTablesByOrder),
     [tables]
   );
+  const cardsSearchState = useMemo(() => {
+    const q = cardsSearch.trim().toLowerCase();
+    if (!q) {
+      return {
+        active: false,
+        filteredTables: sortedTables,
+        matchedGuestIds: new Set(),
+        seatedMatches: [],
+        waitingMatches: [],
+        unconfirmedMatches: [],
+      };
+    }
+    const qDigits = phoneDigits(cardsSearch);
+    const matchesGuest = (g) => {
+      if (!g) return false;
+      if (String(g.name || "").toLowerCase().includes(q)) return true;
+      if (String(g.phone || "").toLowerCase().includes(q)) return true;
+      if (qDigits.length >= 3 && phoneDigits(g.phone || "").includes(qDigits)) return true;
+      if (String(g.category || "").toLowerCase().includes(q)) return true;
+      return false;
+    };
+    const matchesTable = (t) =>
+      String(t?.name || "").toLowerCase().includes(q) ||
+      String(t?.subtitle || "").toLowerCase().includes(q);
+
+    const matchedGuestIds = new Set();
+    const seatedMatches = [];
+    for (const t of sortedTables) {
+      const rSet = new Set(Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : []);
+      for (const gid of t.guestIds || []) {
+        const g = guestById[gid];
+        if (!matchesGuest(g)) continue;
+        matchedGuestIds.add(gid);
+        seatedMatches.push({
+          guest: g,
+          table: t,
+          isReserve: rSet.has(gid),
+        });
+      }
+    }
+    const filteredTables = sortedTables.filter(
+      (t) => matchesTable(t) || (t.guestIds || []).some((gid) => matchedGuestIds.has(gid))
+    );
+    const waitingMatches = [];
+    const unconfirmedMatches = [];
+    for (const g of guests) {
+      if (assignedIds.has(g.id)) continue;
+      if (!matchesGuest(g)) continue;
+      if (g.rsvp === "confirmed") waitingMatches.push(g);
+      else unconfirmedMatches.push(g);
+    }
+    return {
+      active: true,
+      filteredTables,
+      matchedGuestIds,
+      seatedMatches,
+      waitingMatches,
+      unconfirmedMatches,
+    };
+  }, [cardsSearch, sortedTables, guests, guestById, assignedIds]);
   const hasPlacedMapTables = useMemo(
     () =>
       tables.some(
@@ -6858,8 +6919,164 @@ function Seating({
         </div>
       )}
 
+      {/* Search bar & instant location results for Cards view */}
+      <div data-testid="cards-search-bar" className="mb-4 space-y-2.5">
+        <div className="relative">
+          <Search
+            size={16}
+            className="pointer-events-none absolute right-3.5 top-1/2 -translate-y-1/2 text-slate-400"
+            aria-hidden="true"
+          />
+          <input
+            value={cardsSearch}
+            onChange={(e) => setCardsSearch(e.target.value)}
+            placeholder="חיפוש לפי שם אורח, טלפון, שולחן או תת־תיאור…"
+            aria-label="חיפוש אורח או שולחן בכרטיסיות"
+            className="min-h-12 w-full rounded-2xl border border-linen-300 bg-white/95 pr-10 pl-10 text-base font-medium text-slate-800 shadow-xs outline-none transition placeholder:text-slate-400 focus:border-gold-500 focus:ring-2 focus:ring-gold-200 sm:min-h-11 sm:text-sm"
+          />
+          {cardsSearch && (
+            <button
+              type="button"
+              onClick={() => setCardsSearch("")}
+              aria-label="ניקוי חיפוש"
+              className="absolute left-2 top-1/2 grid h-8 w-8 -translate-y-1/2 place-items-center rounded-xl text-slate-400 transition hover:bg-linen-100 hover:text-slate-700"
+            >
+              <X size={16} />
+            </button>
+          )}
+        </div>
+
+        {cardsSearchState.active && (
+          <div className="space-y-2">
+            {cardsSearchState.seatedMatches.length > 0 && (
+              <div
+                data-testid="cards-search-seated-summary"
+                className="rounded-2xl border border-sage-200 bg-sage-50/90 px-3.5 py-2.5 text-xs text-slate-800"
+              >
+                <p className="mb-1.5 font-bold text-sage-600">
+                  מיקום ישיבה ({cardsSearchState.seatedMatches.length}):
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {cardsSearchState.seatedMatches.slice(0, 6).map((m) => (
+                    <button
+                      key={`${m.table.id}-${m.guest.id}`}
+                      type="button"
+                      onClick={() => {
+                        document
+                          .getElementById(`seating-card-${m.table.id}`)
+                          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                      }}
+                      className="inline-flex min-h-9 max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 rounded-xl bg-white px-2.5 py-1.5 text-right text-xs font-medium shadow-2xs ring-1 ring-sage-200 transition hover:border-sage-400 hover:bg-sage-50"
+                    >
+                      <span className="font-bold text-slate-900">
+                        {m.guest.name} ({guestSeats(m.guest)})
+                      </span>
+                      <span className="text-slate-400">←</span>
+                      <span className="font-bold text-sage-600">
+                        {m.table.name}
+                        {m.table.subtitle ? ` · ${m.table.subtitle}` : ""}
+                      </span>
+                      {m.isReserve && (
+                        <span className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">
+                          רזרבה
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                  {cardsSearchState.seatedMatches.length > 6 && (
+                    <span className="inline-flex items-center px-2 py-1 text-[11px] font-semibold text-slate-500">
+                      + {cardsSearchState.seatedMatches.length - 6} נוספים מסומנים למטה
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {cardsSearchState.waitingMatches.length > 0 && (
+              <div
+                data-testid="cards-search-waiting-summary"
+                className="rounded-2xl border border-amber-200 bg-amber-50/85 px-3.5 py-2.5 text-xs text-amber-950"
+              >
+                <p className="mb-1.5 font-bold text-amber-800">
+                  ממתינים לשיבוץ (אישרו הגעה, טרם שובצו לשולחן):
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {cardsSearchState.waitingMatches.slice(0, 6).map((g) => (
+                    <span
+                      key={g.id}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white px-2.5 py-1 text-xs font-medium ring-1 ring-amber-200"
+                    >
+                      <span className="font-bold text-slate-800">
+                        {g.name} ({guestSeats(g)})
+                      </span>
+                      {g.category && (
+                        <span className="text-[11px] text-slate-500">· {g.category}</span>
+                      )}
+                    </span>
+                  ))}
+                  {cardsSearchState.waitingMatches.length > 6 && (
+                    <span className="inline-flex items-center px-2 py-1 text-[11px] font-semibold text-amber-800">
+                      + {cardsSearchState.waitingMatches.length - 6} נוספים
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {cardsSearchState.unconfirmedMatches.length > 0 && (
+              <div
+                data-testid="cards-search-unconfirmed-summary"
+                className="rounded-2xl border border-slate-200 bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700"
+              >
+                <p className="mb-1.5 font-bold text-slate-600">
+                  טרם אישרו הגעה / לא מגיעים:
+                </p>
+                <div className="flex flex-wrap gap-1.5">
+                  {cardsSearchState.unconfirmedMatches.slice(0, 6).map((g) => (
+                    <span
+                      key={g.id}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-white px-2.5 py-1 text-xs ring-1 ring-slate-200"
+                    >
+                      <span className="font-semibold text-slate-800">{g.name}</span>
+                      <span className="text-[11px] text-slate-500">
+                        · {RSVP[g.rsvp]?.label || g.rsvp}
+                      </span>
+                    </span>
+                  ))}
+                  {cardsSearchState.unconfirmedMatches.length > 6 && (
+                    <span className="inline-flex items-center px-2 py-1 text-[11px] font-semibold text-slate-500">
+                      + {cardsSearchState.unconfirmedMatches.length - 6} נוספים
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {cardsSearchState.filteredTables.length === 0 &&
+              cardsSearchState.waitingMatches.length === 0 &&
+              cardsSearchState.unconfirmedMatches.length === 0 && (
+                <div
+                  data-testid="cards-search-empty"
+                  className="rounded-2xl border border-dashed border-linen-300 bg-white/75 px-4 py-8 text-center"
+                >
+                  <p className="text-sm font-semibold text-slate-700">
+                    לא נמצאו אורחים או שולחנות התואמים ל־״{cardsSearch.trim()}״
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => setCardsSearch("")}
+                    className="btn-secondary mt-3 min-h-10 px-4 text-xs"
+                  >
+                    נקה חיפוש
+                  </button>
+                </div>
+              )}
+          </div>
+        )}
+      </div>
+
       <div data-tour="seating-table-cards" className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
-        {sortedTables.map((t) => {
+        {cardsSearchState.filteredTables.map((t) => {
           const cap = tableCapacity(t);
           const used = seatsUsed(t);
           const left = cap - used;
@@ -6875,6 +7092,7 @@ function Seating({
           return (
             <div
               key={t.id}
+              id={`seating-card-${t.id}`}
               className="rounded-3xl border border-slate-200/70 bg-white/70 p-4"
             >
               {editingTableId === t.id ? (
@@ -7094,12 +7312,18 @@ function Seating({
                   if (!g) return null;
                   const notConfirmed = g.rsvp !== "confirmed";
                   const isReserve = reserveSet.has(id);
+                  const isSearchMatch =
+                    cardsSearchState.active && cardsSearchState.matchedGuestIds.has(id);
                   return (
                     <li
                       key={id}
                       data-testid={notConfirmed ? "seating-unconfirmed-guest" : isReserve ? "seating-reserve-guest" : undefined}
-                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-sm ${
-                        notConfirmed
+                      className={`flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-1.5 text-sm transition ${
+                        isSearchMatch
+                          ? isReserve
+                            ? "bg-amber-100/95 shadow-2xs ring-2 ring-amber-500"
+                            : "bg-gold-50 shadow-2xs ring-2 ring-gold-400"
+                          : notConfirmed
                           ? "bg-amber-50 ring-1 ring-amber-200"
                           : isReserve
                           ? "bg-amber-50/90 ring-1 ring-amber-300"

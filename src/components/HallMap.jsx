@@ -2388,17 +2388,31 @@ export default function HallMap({
                     <div className={`grid gap-2 ${tables.length > 1 ? "grid-cols-2" : "grid-cols-1"}`}>
                       <button
                         type="button"
-                        disabled={left <= 0}
+                        disabled={left <= 0 && !addToTableOpen}
+                        aria-expanded={addToTableOpen}
                         onClick={() => {
                           setAddToTableOpen((v) => !v);
                           setAddSearch("");
                           setAddCat("all");
                           setAddOnlyFits(true);
                         }}
-                        className="btn-secondary min-h-11 w-full justify-center px-2 text-xs sm:min-h-9"
+                        className={`min-h-11 w-full justify-center px-2 text-xs sm:min-h-9 ${
+                          addToTableOpen
+                            ? "inline-flex items-center gap-1.5 rounded-xl border border-gold-400 bg-gold-100/90 font-bold text-slate-900 shadow-xs transition hover:bg-gold-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-500"
+                            : "btn-secondary"
+                        }`}
                       >
-                        <Plus size={14} />
-                        {left <= 0 ? "השולחן מלא" : "הוסף רשומה"}
+                        {addToTableOpen ? (
+                          <>
+                            <X size={14} />
+                            סגור הוספה
+                          </>
+                        ) : (
+                          <>
+                            <Plus size={14} />
+                            {left <= 0 ? "השולחן מלא" : "הוסף רשומה"}
+                          </>
+                        )}
                       </button>
                       {tables.length > 1 && (
                         <button
@@ -2415,10 +2429,27 @@ export default function HallMap({
 
                   {addToTableOpen && effectiveCanEdit && (
                     <div className="space-y-2 rounded-2xl border border-gold-200 bg-gold-50/40 p-2.5">
+                      <div className="flex items-center justify-between gap-2 px-0.5">
+                        <span className="text-xs font-bold text-slate-700">
+                          הוספת ממתינים לשולחן
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setAddToTableOpen(false)}
+                          aria-label="סגירת רשימת ההוספה"
+                          title="סגירה"
+                          className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-500 transition hover:bg-white hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
                       <div className="space-y-1.5">
                         <input
                           value={addSearch}
                           onChange={(e) => setAddSearch(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Escape") setAddToTableOpen(false);
+                          }}
                           placeholder="חיפוש ממתינים להוספה…"
                           aria-label="חיפוש ממתינים להוספה"
                           className="min-h-10 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm outline-none focus:border-gold-400"

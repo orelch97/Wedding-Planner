@@ -928,10 +928,21 @@ function CollapsibleAdd({ label, open, onToggle, panelId, toggleRef, tourId, cla
           </span>
           <span className="truncate text-sm font-bold">{label}</span>
         </span>
-        <ChevronDown
-          size={18}
-          className={`shrink-0 text-gold-600 transition-transform duration-300 ${open ? "rotate-180" : ""}`}
-        />
+        <span className="flex shrink-0 items-center gap-1.5">
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold transition ${
+              open
+                ? "bg-white/90 text-slate-700 ring-1 ring-gold-300"
+                : "bg-gold-50 text-gold-700 ring-1 ring-gold-300/80"
+            }`}
+          >
+            {open ? "סגירה" : "פתיחה"}
+          </span>
+          <ChevronDown
+            size={18}
+            className={`shrink-0 text-gold-600 transition-transform duration-300 ${open ? "rotate-180" : ""}`}
+          />
+        </span>
       </button>
       <div
         id={panelId}
@@ -2829,6 +2840,21 @@ const GuestCard = memo(function GuestCard({
 });
 
 const DEFAULT_GUEST_FIELDS_CONFIG = normalizeGuestFields(null);
+const DEFAULT_GUEST_FILTERS = Object.freeze({
+  search: "",
+  category: "all",
+  rsvp: "all",
+  onlyProbably: false,
+  onlyConsidering: false,
+  onlyGlatt: false,
+  onlyDrinkers: false,
+  onlyUnassigned: false,
+  onlyDuplicatePhones: false,
+  onlyMissingPhones: false,
+  fieldFilters: [],
+  gift: "all",
+  giftMethod: "all",
+});
 const csvCell = (value) => {
   const s = String(value ?? "");
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
@@ -2927,21 +2953,11 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     drinkers: false,
   });
   const [formCustom, setFormCustom] = useState({});
-  const [filters, setFilters] = useState({
-    search: "",
-    category: "all",
-    rsvp: "all",
-    onlyProbably: false,
-    onlyConsidering: false,
-    onlyGlatt: false,
-    onlyDrinkers: false,
-    onlyUnassigned: false,
-    onlyDuplicatePhones: false,
-    onlyMissingPhones: false,
-    fieldFilters: [],
-    gift: "all",
-    giftMethod: "all",
-  });
+  const [filters, setFilters] = useState(() => ({ ...DEFAULT_GUEST_FILTERS, fieldFilters: [] }));
+  const resetFilters = useCallback(
+    () => setFilters({ ...DEFAULT_GUEST_FILTERS, fieldFilters: [] }),
+    []
+  );
 
   const [sort, setSort] = useState({ key: null, dir: "asc" });
   const [filtersOpen, setFiltersOpen] = useState(false);
@@ -2949,6 +2965,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
   const activeFieldFilters = filters.fieldFilters.filter((key) => customFields.some((f) => f.key === key));
   //  A "didn't give" filter kept after the wedding date moves later would empty the list for no visible reason.
   const giftFilter = filters.gift === "missing" && !giftTrackingOn ? "all" : filters.gift;
+  const giftMethodFilter = filters.giftMethod || "all";
   const panelFilterCount =
     Number(filters.category !== "all") +
     Number(filters.rsvp !== "all") +
@@ -2958,7 +2975,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     Number(fieldOn.drinkers && filters.onlyDrinkers) +
     Number(filters.onlyUnassigned) +
     Number(giftFilter !== "all") +
-    Number(filters.giftMethod !== "all") +
+    Number(giftMethodFilter !== "all") +
     activeFieldFilters.length;
 
   useEffect(() => {
@@ -3132,20 +3149,20 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         if (giftFilter === "missing" && status !== "missing") return false;
         if (giftFilter === "givenNotConfirmed" && (status !== "given" || g.rsvp === "confirmed")) return false;
       }
-      if (filters.giftMethod !== "all") {
+      if (giftMethodFilter !== "all") {
         const gave = (Number(g.gift) || 0) > 0;
         if (!gave) return false;
         const m = String(g.giftMethod || "").trim();
-        if (filters.giftMethod === "unspecified") {
+        if (giftMethodFilter === "unspecified") {
           if (m && GIFT_PAYMENT_METHODS.includes(m)) return false;
-        } else if (m !== filters.giftMethod) {
+        } else if (m !== giftMethodFilter) {
           return false;
         }
       }
       return true;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [guests, filters, tables, duplicatePhoneNotes, missingPhoneIds, fieldOn, customFields, giftFilter, giftTrackingOn]);
+  }, [guests, filters, tables, duplicatePhoneNotes, missingPhoneIds, fieldOn, customFields, giftFilter, giftMethodFilter, giftTrackingOn]);
 
   const guestTableMap = useMemo(() => {
     const m = {};
@@ -3196,7 +3213,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     filters.onlyDuplicatePhones ||
     filters.onlyMissingPhones ||
     giftFilter !== "all" ||
-    filters.giftMethod !== "all" ||
+    giftMethodFilter !== "all" ||
     activeFieldFilters.length > 0
   );
 
@@ -3249,11 +3266,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       {hasActiveFilters && (
         <button
           type="button"
-          onClick={() => setFilters({
-            search: "", category: "all", rsvp: "all", onlyProbably: false,
-            onlyConsidering: false, onlyGlatt: false, onlyDrinkers: false, onlyUnassigned: false,
-            onlyDuplicatePhones: false, onlyMissingPhones: false, fieldFilters: [], gift: "all", giftMethod: "all",
-          })}
+          onClick={resetFilters}
           className="btn-secondary mt-3"
         >
           <X size={15} /> ניקוי סינונים
@@ -3799,10 +3812,23 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
           onClick={() => setSummaryEditorOpen((open) => !open)}
           aria-expanded={summaryEditorOpen}
           aria-controls="guest-summary-editor"
-          className="btn-ghost min-h-11 text-xs"
+          className={`btn-ghost min-h-11 text-xs ${
+            summaryEditorOpen
+              ? "!border-gold-400 !bg-gold-50 !text-gold-700 shadow-2xs"
+              : ""
+          }`}
         >
-          <SlidersHorizontal size={15} />
-          התאמת כרטיסי הסיכום
+          {summaryEditorOpen ? (
+            <>
+              <X size={15} />
+              סגירת התאמת כרטיסים
+            </>
+          ) : (
+            <>
+              <SlidersHorizontal size={15} />
+              התאמת כרטיסי הסיכום
+            </>
+          )}
         </button>
       </div>
       {summaryEditorOpen && (
@@ -4309,19 +4335,19 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                   setSort(key ? { key, dir } : { key: null, dir: "asc" });
                 }}
                 aria-label="מיון הרשימה"
-                className={`filter-select appearance-none pe-9 sm:w-auto ${sort.key ? "filter-select-active" : ""}`}
+                className={`filter-select appearance-none ps-2.5 pe-8 sm:ps-3 sm:pe-9 sm:w-auto ${sort.key ? "filter-select-active" : ""}`}
               >
-                <option value="">מיון: סדר הוספה</option>
+                <option value="">מיון: הוספה</option>
                 {sort.key && !GUEST_SORT_OPTIONS.has(`${sort.key}:${sort.dir}`) && (
-                  <option value={`${sort.key}:${sort.dir}`}>מיון: לפי עמודה בטבלה</option>
+                  <option value={`${sort.key}:${sort.dir}`}>מיון: עמודה</option>
                 )}
-                <option value="name:asc">מיון: שם (א׳–ת׳)</option>
+                <option value="name:asc">מיון: שם</option>
                 <option value="category:asc">מיון: קטגוריה</option>
-                <option value="seats:desc">מיון: כיסאות (מהגבוה)</option>
-                <option value="rsvp:asc">מיון: סטטוס הגעה</option>
-                <option value="gift:desc">מיון: מתנה (מהגבוהה)</option>
+                <option value="seats:desc">מיון: כיסאות</option>
+                <option value="rsvp:asc">מיון: הגעה</option>
+                <option value="gift:desc">מיון: מתנה</option>
               </select>
-              <ArrowUpDown size={15} aria-hidden="true" className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+              <ArrowUpDown size={15} aria-hidden="true" className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400 sm:left-3" />
             </div>
             {(missingPhoneIds.size > 0 || filters.onlyMissingPhones) && (
               <button
@@ -4358,35 +4384,10 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                 <AlertTriangle size={15} /> נייד כפול ({duplicatePhoneNotes.size})
               </button>
             )}
-            {(filters.search ||
-              filters.category !== "all" ||
-              filters.rsvp !== "all" ||
-              filters.onlyProbably ||
-              filters.onlyConsidering ||
-              filters.onlyGlatt ||
-              filters.onlyDrinkers ||
-              filters.onlyUnassigned ||
-              filters.onlyDuplicatePhones ||
-              filters.onlyMissingPhones ||
-              giftFilter !== "all" ||
-              activeFieldFilters.length > 0) && (
+            {(hasActiveFilters || Boolean(filters.search)) && (
               <button
-                onClick={() =>
-                  setFilters({
-                    search: "",
-                    category: "all",
-                    rsvp: "all",
-                    onlyProbably: false,
-                    onlyConsidering: false,
-                    onlyGlatt: false,
-                    onlyDrinkers: false,
-                    onlyUnassigned: false,
-                    onlyDuplicatePhones: false,
-                    onlyMissingPhones: false,
-                    fieldFilters: [],
-                    gift: "all",
-                  })
-                }
+                type="button"
+                onClick={resetFilters}
                 title="ניקוי כל הסינונים"
                 className="btn-secondary"
               >
@@ -4403,13 +4404,20 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                 aria-expanded={columnsOpen}
                 aria-controls="guest-columns-popover"
                 aria-haspopup="true"
-                className="btn-secondary"
+                className={`btn-secondary ${
+                  columnsOpen ? "!border-gold-400 !bg-gold-50 !text-gold-700" : ""
+                }`}
               >
                 <Columns3 size={17} />
                 עמודות
                 <span className="text-xs font-medium text-slate-500">
                   {visibleColumnCount}/{tableColumns.length}
                 </span>
+                <ChevronDown
+                  size={15}
+                  className={`transition-transform ${columnsOpen ? "rotate-180" : ""}`}
+                  aria-hidden="true"
+                />
               </button>
             </div>
           </div>
@@ -4420,6 +4428,24 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               aria-label="סינונים"
               className="mt-3 rounded-2xl border border-slate-200 bg-white p-3 shadow-sm sm:p-4"
             >
+              <div className="mb-3 flex items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                <span className="flex items-center gap-1.5 text-xs font-bold text-slate-700">
+                  <SlidersHorizontal size={14} className="text-gold-600" aria-hidden="true" />
+                  סינון רשימת המוזמנים
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setFiltersOpen(false);
+                    filtersToggleRef.current?.focus({ preventScroll: true });
+                  }}
+                  aria-label="סגירת חלון הסינונים"
+                  title="סגירה"
+                  className="grid h-9 w-9 shrink-0 place-items-center rounded-xl text-slate-500 transition hover:bg-linen-100 hover:text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+                >
+                  <X size={16} />
+                </button>
+              </div>
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <label className="min-w-0 space-y-1">
                   <span className="text-xs font-semibold text-slate-600">קטגוריה</span>
@@ -4509,10 +4535,10 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                   </button>
                 ))}
                 <select
-                  value={filters.giftMethod}
+                  value={giftMethodFilter}
                   onChange={(e) => setFilters({ ...filters, giftMethod: e.target.value })}
                   aria-label="סינון לפי אופן קבלת מתנה"
-                  className={`filter-select col-span-2 sm:w-44 ${filters.giftMethod !== "all" ? "filter-select-active" : ""}`}
+                  className={`filter-select col-span-2 sm:w-44 ${giftMethodFilter !== "all" ? "filter-select-active" : ""}`}
                 >
                   <option value="all">כל אמצעי המתנה</option>
                   {GIFT_PAYMENT_METHODS.map((m) => (
@@ -4763,7 +4789,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         onOpenSyncModal={onOpenIplanSync}
         onApplySeats={onApplyIplanSeats}
         onFilterGuest={(name) =>
-          setFilters((f) => ({ ...f, search: name, rsvp: "all", category: "all" }))
+          setFilters({ ...DEFAULT_GUEST_FILTERS, fieldFilters: [], search: name })
         }
       />
 
@@ -4773,11 +4799,11 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         guests={guests}
         onFilterByMethod={(methodKey) => {
           setGiftSummaryOpen(false);
-          setFilters((f) => ({ ...f, gift: "given", giftMethod: methodKey || "unspecified" }));
+          setFilters({ ...DEFAULT_GUEST_FILTERS, fieldFilters: [], gift: "given", giftMethod: methodKey || "unspecified" });
         }}
         onFilterByCategory={(cat) => {
           setGiftSummaryOpen(false);
-          setFilters((f) => ({ ...f, category: cat, gift: "given", giftMethod: "all" }));
+          setFilters({ ...DEFAULT_GUEST_FILTERS, fieldFilters: [], category: cat, gift: "given", giftMethod: "all" });
         }}
       />
 
@@ -4794,6 +4820,18 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
             maxHeight: columnsPosition.maxHeight,
           }}
         >
+          <div className="mb-1 flex items-center justify-between gap-2 border-b border-slate-100 px-2 pb-1.5">
+            <span className="text-xs font-bold text-slate-700">עמודות בטבלה</span>
+            <button
+              type="button"
+              onClick={() => setColumnsOpen(false)}
+              aria-label="סגירת בחירת עמודות"
+              title="סגירה"
+              className="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-slate-400 transition hover:bg-linen-100 hover:text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
+            >
+              <X size={15} />
+            </button>
+          </div>
           {tableColumns.map(({ key, label }) => (
             <label
               key={key}

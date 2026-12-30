@@ -1,7 +1,7 @@
 // scripts/gift-status-test.mjs — who gave a gift, who didn't, and when "didn't give" is shown.
 // Run: npm run test:gifts
 
-import { giftTrackingStarted, guestGiftStatus, giftTotals, giftStatusLabel } from "../src/lib/giftStatus.js";
+import { giftTrackingStarted, guestGiftStatus, giftTotals, giftStatusLabel, summarizeGifts } from "../src/lib/giftStatus.js";
 import { buildSheets } from "../src/lib/excelExport.js";
 
 let passed = 0;
@@ -67,6 +67,25 @@ const statusColumn = sheet?.columns.find((c) => c.key === "giftStatus");
 check("Excel has a gift status column", statusColumn?.header === "מצב מתנה");
 const statuses = sheet?.rows.map((r) => r.giftStatus).join(",");
 check("Excel gift status values", statuses === "נתנו,לא נתנו,נתנו,נתנו,,", statuses);
+
+const emptySummary = summarizeGifts([]);
+check("summarizeGifts handles empty list", emptySummary.totalAmount === 0 && emptySummary.giverCount === 0 && emptySummary.byMethod.length === 5 && emptySummary.byCategory.length === 0);
+
+const richSummary = summarizeGifts([
+  { id: 1, category: "משפחה", seats: 2, attendingCount: 2, rsvp: "confirmed", gift: 2000, giftMethod: "Cash" },
+  { id: 2, category: "משפחה", seats: 1, attendingCount: 1, rsvp: "confirmed", gift: 1000, giftMethod: "Bit" },
+  { id: 3, category: "חברים", seats: 2, attendingCount: 2, rsvp: "confirmed", gift: 1200, giftMethod: "Credit Card" },
+  { id: 4, category: "חברים", seats: 2, attendingCount: 2, rsvp: "confirmed", gift: 800, giftMethod: "Check" },
+  { id: 5, category: "עבודה", seats: 1, attendingCount: 1, rsvp: "confirmed", gift: 500, giftMethod: "Other" },
+  { id: 6, category: "", seats: 1, attendingCount: 1, rsvp: "confirmed", gift: 500, giftMethod: "" },
+  { id: 7, category: "חברים", seats: 2, attendingCount: 2, rsvp: "confirmed", gift: 0, giftMethod: "Cash" },
+]);
+check("summarizeGifts computes totals and averages", richSummary.totalAmount === 6000 && richSummary.giverCount === 6 && richSummary.avgPerGiver === 1000 && richSummary.totalPeople === 9 && richSummary.avgPerPerson === 667);
+check("summarizeGifts includes all 5 canonical methods plus unspecified when present", richSummary.byMethod.length === 6);
+const byM = Object.fromEntries(richSummary.byMethod.map((m) => [m.key, m]));
+check("summarizeGifts calculates exact per-method amounts and counts", byM.Cash.amount === 2000 && byM.Cash.count === 1 && byM.Bit.amount === 1000 && byM["Credit Card"].amount === 1200 && byM.Check.amount === 800 && byM.Other.amount === 500 && byM[""].amount === 500);
+check("summarizeGifts sorts categories descending by amount and breaks down methods inside each", richSummary.byCategory[0].category === "משפחה" && richSummary.byCategory[0].amount === 3000 && richSummary.byCategory[0].methods.length === 2 && richSummary.byCategory[0].methods[0].key === "Cash" && richSummary.byCategory[0].methods[1].key === "Bit");
+check("summarizeGifts maps empty category to ללא קטגוריה", richSummary.byCategory.some((c) => c.category === "ללא קטגוריה" && c.rawCategory === "" && c.amount === 500));
 
 console.log(`\n${failed === 0 ? "\x1b[32m" : "\x1b[31m"}${passed}/${passed + failed} passed\x1b[0m\n`);
 process.exit(failed === 0 ? 0 : 1);

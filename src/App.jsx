@@ -203,7 +203,8 @@ import {
   withGuestFieldValue,
   guestHasField,
 } from "./lib/guestFields";
-import { giftTrackingStarted, guestGiftStatus, giftTotals } from "./lib/giftStatus";
+import { GIFT_METHOD_LABELS, GIFT_METHOD_ORDER, giftTrackingStarted, guestGiftStatus, giftTotals } from "./lib/giftStatus";
+import { GiftSummaryModal } from "./components/GiftSummaryModal.jsx";
 import { summarizeDrinkPurchase } from "./lib/alcoholCalculator";
 import { readGuestRows, rowsToGuests, ImportError } from "./lib/guestImport";
 import { useAccessibleModal } from "./hooks/useAccessibleModal";
@@ -1994,14 +1995,8 @@ function CustomFieldControl({ guest, field, canEdit, onChange, withLabel = false
   );
 }
 
-const GIFT_PAYMENT_METHODS = ["Credit Card", "Cash", "Bit", "Check", "Other"];
-const GIFT_PAYMENT_LABELS = {
-  "Credit Card": "אשראי",
-  Cash: "מזומן",
-  Bit: "ביט",
-  Check: "צ׳ק",
-  Other: "אחר",
-};
+const GIFT_PAYMENT_METHODS = GIFT_METHOD_ORDER;
+const GIFT_PAYMENT_LABELS = GIFT_METHOD_LABELS;
 
 const giftAmount = new Intl.NumberFormat("he-IL", { maximumFractionDigits: 0 });
 function giftDescription(g, status) {
@@ -2918,6 +2913,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     });
   };
   const [catManagerOpen, setCatManagerOpen] = useState(false);
+  const [giftSummaryOpen, setGiftSummaryOpen] = useState(false);
   //  קריאת קובץ Excel גדול לוקחת זמן מורגש בנייד. בלי חיווי המשתמש
   //  לוחץ שוב ושוב על "ייבוא" וחושב שהכפתור לא עובד.
   const [importing, setImporting] = useState(false);
@@ -2944,6 +2940,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     onlyMissingPhones: false,
     fieldFilters: [],
     gift: "all",
+    giftMethod: "all",
   });
 
   const [sort, setSort] = useState({ key: null, dir: "asc" });
@@ -2961,6 +2958,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     Number(fieldOn.drinkers && filters.onlyDrinkers) +
     Number(filters.onlyUnassigned) +
     Number(giftFilter !== "all") +
+    Number(filters.giftMethod !== "all") +
     activeFieldFilters.length;
 
   useEffect(() => {
@@ -3134,6 +3132,16 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         if (giftFilter === "missing" && status !== "missing") return false;
         if (giftFilter === "givenNotConfirmed" && (status !== "given" || g.rsvp === "confirmed")) return false;
       }
+      if (filters.giftMethod !== "all") {
+        const gave = (Number(g.gift) || 0) > 0;
+        if (!gave) return false;
+        const m = String(g.giftMethod || "").trim();
+        if (filters.giftMethod === "unspecified") {
+          if (m && GIFT_PAYMENT_METHODS.includes(m)) return false;
+        } else if (m !== filters.giftMethod) {
+          return false;
+        }
+      }
       return true;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -3188,6 +3196,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     filters.onlyDuplicatePhones ||
     filters.onlyMissingPhones ||
     giftFilter !== "all" ||
+    filters.giftMethod !== "all" ||
     activeFieldFilters.length > 0
   );
 
@@ -3243,7 +3252,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
           onClick={() => setFilters({
             search: "", category: "all", rsvp: "all", onlyProbably: false,
             onlyConsidering: false, onlyGlatt: false, onlyDrinkers: false, onlyUnassigned: false,
-            onlyDuplicatePhones: false, onlyMissingPhones: false, fieldFilters: [], gift: "all",
+            onlyDuplicatePhones: false, onlyMissingPhones: false, fieldFilters: [], gift: "all", giftMethod: "all",
           })}
           className="btn-secondary mt-3"
         >
@@ -3740,7 +3749,15 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
     considering: { icon: HelpCircle, label: "לשקול הזמנה", value: totals.consideringCount, sub: "עדיין לא הוחלט", tone: "rose" },
     unseated: { icon: Armchair, label: "מאשרים שלא שובצו", value: unseatedConfirmedSeats, sub: `כיסאות לשיבוץ · ${unseatedConfirmedGuests.length} רשומות`, tone: "rose" },
     drinkers: { icon: Wine, label: "שותים אלכוהול", value: totals.drinkers, sub: `${totals.drinkerRecords} רשומות`, tone: "gold" },
-    gifts: { icon: Gift, label: "סה״כ מתנות", value: fmt(totals.gifts), tone: "sage" },
+    gifts: {
+      icon: Gift,
+      label: "סה״כ מתנות",
+      value: fmt(totals.gifts),
+      sub: gifts.given > 0 ? `${gifts.given} מתנות · פירוט לפי סוג וקטגוריה` : "פירוט לפי סוג וקטגוריה",
+      tone: "sage",
+      onClick: () => setGiftSummaryOpen(true),
+      actionLabel: "פתיחת פירוט מתנות לפי אמצעי וקטגוריה",
+    },
     giftProgress: {
       icon: Gift,
       label: "אישרו הגעה ונתנו מתנה",
@@ -3867,6 +3884,8 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               value={card.value}
               sub={card.sub}
               tone={card.tone}
+              onClick={card.onClick}
+              actionLabel={card.actionLabel}
             />
           );
         })}
@@ -4473,7 +4492,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                 })}
               </div>
               <p className="mb-2 mt-4 text-xs font-semibold text-slate-600">מתנה</p>
-              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:items-center">
                 {[
                   { value: "given", label: `נתנו (${gifts.given})` },
                   ...(giftTrackingOn ? [{ value: "missing", label: `לא נתנו (${gifts.missing})` }] : []),
@@ -4489,6 +4508,20 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                     <Gift size={15} /> {label}
                   </button>
                 ))}
+                <select
+                  value={filters.giftMethod}
+                  onChange={(e) => setFilters({ ...filters, giftMethod: e.target.value })}
+                  aria-label="סינון לפי אופן קבלת מתנה"
+                  className={`filter-select col-span-2 sm:w-44 ${filters.giftMethod !== "all" ? "filter-select-active" : ""}`}
+                >
+                  <option value="all">כל אמצעי המתנה</option>
+                  {GIFT_PAYMENT_METHODS.map((m) => (
+                    <option key={m} value={m}>
+                      {GIFT_PAYMENT_LABELS[m]}
+                    </option>
+                  ))}
+                  <option value="unspecified">לא צוין</option>
+                </select>
               </div>
               <div className="mt-4 flex justify-end border-t border-slate-100 pt-3">
                 <button
@@ -4732,6 +4765,20 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         onFilterGuest={(name) =>
           setFilters((f) => ({ ...f, search: name, rsvp: "all", category: "all" }))
         }
+      />
+
+      <GiftSummaryModal
+        open={giftSummaryOpen}
+        onClose={() => setGiftSummaryOpen(false)}
+        guests={guests}
+        onFilterByMethod={(methodKey) => {
+          setGiftSummaryOpen(false);
+          setFilters((f) => ({ ...f, gift: "given", giftMethod: methodKey || "unspecified" }));
+        }}
+        onFilterByCategory={(cat) => {
+          setGiftSummaryOpen(false);
+          setFilters((f) => ({ ...f, category: cat, gift: "given", giftMethod: "all" }));
+        }}
       />
 
       {columnsOpen && columnsPosition && createPortal(
@@ -9646,6 +9693,7 @@ function Finance({ budget, setBudget, vendors = [], guests, budgetGoal, setBudge
   }, [isAddBudgetOpen]);
 
   const [goalDraft, setGoalDraft] = useState(budgetGoal);
+  const [giftSummaryOpen, setGiftSummaryOpen] = useState(false);
   const [dragId, setDragId] = useState(null);
   const [dragOverId, setDragOverId] = useState(null);
 
@@ -9947,14 +9995,23 @@ function Finance({ budget, setBudget, vendors = [], guests, budgetGoal, setBudge
           {/*  מתנות אינן חלק מניהול ההוצאות, ולכן הן שורה משנית ולא כרטיס
               נתון משלהן — הן מופיעות רק כשבאמת נרשמו.  */}
           {totals.income > 0 && (
-            <p className="text-xs text-slate-500">
-              <EditableText subtleIcon value={L.statIncome} onCommit={(v) => updateLabel("statIncome", v)} />
-              :{" "}
-              <b className="tabular-nums text-slate-700">{fmt(totals.income)}</b>
-              {" · "}
-              {totals.balance >= 0 ? "יתרה אחרי מתנות: " : "חסר אחרי מתנות: "}
-              <b className="tabular-nums text-slate-700">{fmt(Math.abs(totals.balance))}</b>
-            </p>
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-500">
+              <p>
+                <EditableText subtleIcon value={L.statIncome} onCommit={(v) => updateLabel("statIncome", v)} />
+                :{" "}
+                <b className="tabular-nums text-slate-700">{fmt(totals.income)}</b>
+                {" · "}
+                {totals.balance >= 0 ? "יתרה אחרי מתנות: " : "חסר אחרי מתנות: "}
+                <b className="tabular-nums text-slate-700">{fmt(Math.abs(totals.balance))}</b>
+              </p>
+              <button
+                type="button"
+                onClick={() => setGiftSummaryOpen(true)}
+                className="inline-flex items-center gap-0.5 font-semibold text-gold-700 transition hover:text-gold-600 hover:underline"
+              >
+                פירוט לפי סוג וקטגוריה <ChevronLeft size={13} aria-hidden="true" />
+              </button>
+            </div>
           )}
         </div>
       </Card>
@@ -10513,6 +10570,11 @@ function Finance({ budget, setBudget, vendors = [], guests, budgetGoal, setBudge
           </div>
         </div>
       </aside>
+      <GiftSummaryModal
+        open={giftSummaryOpen}
+        onClose={() => setGiftSummaryOpen(false)}
+        guests={guests}
+      />
     </div>
   );
 }

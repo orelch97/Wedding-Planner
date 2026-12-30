@@ -15,6 +15,9 @@ import {
   withSplitRsvpNote,
   isSplitRsvp,
   parseRsvpBreakdownText,
+  computeGuestRsvpTotals,
+  computeIplanRsvpTotals,
+  auditRsvpParity,
 } from "../src/lib/iplanSync.js";
 
 let passed = 0;
@@ -706,6 +709,67 @@ await check("reconcileIplan lists guests missing from iPlan and seat counts that
   const result = reconcileIplan({ guests, rows });
   assert.deepEqual(result.seatMismatches.map((m) => [m.guestId, m.ourSeats, m.iplanInvited]), [[1, 1, 4]]);
   assert.deepEqual(result.missingInIplan.map((g) => g.id), [3]);
+});
+
+await check("computeGuestRsvpTotals counts split RSVP maybe seats under maybePeople instead of declinedPeople", () => {
+  const guests = [
+    { id: 1, name: "קרן וקובי כהן", seats: 2, rsvp: "confirmed", attendingCount: 1, iplanNotes: "⚠️ פיצול אישורים: 1 מגיע, 1 מתלבט" },
+    { id: 2, name: "זוג חלקי", seats: 2, rsvp: "confirmed", attendingCount: 1, iplanNotes: "" },
+    { id: 3, name: "מתלבט רגיל", seats: 2, rsvp: "maybe" },
+    { id: 4, name: "לא מגיעים", seats: 3, rsvp: "declined" },
+    { id: 5, name: "ממתינים", seats: 1, rsvp: "pending" },
+  ];
+  const t = computeGuestRsvpTotals(guests);
+  assert.equal(t.confirmedPeople, 2);
+  assert.equal(t.maybePeople, 3); // 2 regular + 1 split
+  assert.equal(t.declinedPeople, 4); // 3 declined + 1 from partial non-split
+  assert.equal(t.pendingPeople, 1);
+  assert.equal(t.totalSeats, 10);
+});
+
+await check("auditRsvpParity detects exact match and reports all discrepancy types with exact deltas", () => {
+  const exactGuests = [
+    { id: 1, name: "קרן וקובי כהן", phone: "050-111-1111", seats: 2, rsvp: "confirmed", attendingCount: 1, iplanNotes: "⚠️ פיצול אישורים: 1 מגיע, 1 מתלבט" },
+    { id: 2, name: "ממתין", phone: "050-222-2222", seats: 1, rsvp: "pending" },
+  ];
+  const exactRows = [
+    { name: "קרן וקובי כהן", phone: "0501111111", invited: 2, rsvp: "confirmed", attendingCount: 1, hasResponse: true, breakdown: { confirmed: 1, maybe: 1, declined: 0 } },
+    { name: "ממתין", phone: "0502222222", invited: 1, rsvp: "pending", attendingCount: 0, hasResponse: false },
+  ];
+  const exactAudit = auditRsvpParity({ guests: exactGuests, rows: exactRows });
+  assert.equal(exactAudit.exactMatch, true);
+  assert.equal(exactAudit.totalIssues, 0);
+  assert.equal(exactAudit.splitGuests.length, 1);
+  assert.equal(exactAudit.deltas.confirmed, 0);
+  assert.equal(exactAudit.deltas.maybe, 0);
+  assert.equal(exactAudit.deltas.declined, 0);
+  assert.equal(exactAudit.deltas.pending, 0);
+
+  const driftGuests = [
+    ...exactGuests,
+    { id: 3, name: "רק אצלנו מאושר", phone: "050-333-3333", seats: 2, rsvp: "confirmed", attendingCount: 2 },
+    { id: 4, name: "עדכון ממתין", phone: "050-444-4444", seats: 2, rsvp: "pending" },
+    { id: 5, name: "ידני אצלנו", phone: "050-555-5555", seats: 1, rsvp: "declined" },
+  ];
+  const driftRows = [
+    ...exactRows,
+    { name: "עדכון ממתין", phone: "0504444444", invited: 3, rsvp: "confirmed", attendingCount: 2, hasResponse: true },
+    { name: "ידני אצלנו", phone: "0505555555", invited: 1, rsvp: "pending", attendingCount: 0, hasResponse: false },
+    { name: "רק ב-iPlan", phone: "0509999999", invited: 2, rsvp: "maybe", attendingCount: 0, hasResponse: true },
+  ];
+  const driftAudit = auditRsvpParity({ guests: driftGuests, rows: driftRows });
+  assert.equal(driftAudit.exactMatch, false);
+  assert.equal(driftAudit.onlyInOurs.length, 1);
+  assert.equal(driftAudit.onlyInOurs[0].name, "רק אצלנו מאושר");
+  assert.equal(driftAudit.onlyInIplan.length, 1);
+  assert.equal(driftAudit.onlyInIplan[0].invited, 2);
+  assert.equal(driftAudit.seatMismatches.length, 1);
+  assert.equal(driftAudit.statusDiffs.length, 2);
+  assert.equal(driftAudit.deltas.confirmed, 0); // +2 onlyInOurs vs -2 pending update
+  assert.equal(driftAudit.deltas.maybe, -2);
+  assert.equal(driftAudit.deltas.declined, 0); // +1 ידני אצלנו vs -1 partial decline (2/3) on עדכון ממתין
+  assert.equal(driftAudit.deltas.pending, 1); // +2 עדכון ממתין vs -1 ידני אצלנו
+  assert.equal(computeIplanRsvpTotals(driftRows).maybePeople, 3);
 });
 
 console.log(`\niPlan checks: ${passed} passed, ${failed} failed\n`);

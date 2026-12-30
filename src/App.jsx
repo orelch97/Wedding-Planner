@@ -169,6 +169,7 @@ import ModalHeader, { ModalFooter, MODAL_PANEL } from "./components/ModalHeader.
 import { IplanSyncModal, ActivityBell } from "./components/IplanSyncModal.jsx";
 import { IplanSeatingPushModal } from "./components/IplanSeatingPushModal.jsx";
 import { IplanSeatingAuditModal } from "./components/IplanSeatingAuditModal.jsx";
+import { IplanRsvpAuditModal } from "./components/IplanRsvpAuditModal.jsx";
 import SeatingMoveMenu from "./components/SeatingMoveMenu.jsx";
 import HallMap from "./components/HallMap.jsx";
 import { HallMapSeedModal } from "./components/HallMapSeedModal.jsx";
@@ -178,7 +179,7 @@ import { SeatingPrintPacket } from "./components/SeatingPrintPacket.jsx";
 import { compareTablesByOrder, getTableCapacity, normalizeHallLayout, planIplanHallSeed, planTableSwap } from "./lib/hallLayout.js";
 import { pushSeatingViaExtension, verifySeatingViaExtension } from "./lib/iplanSeatingBridge.js";
 import { computeSeatingSignature, extractTableNumber } from "./lib/iplanSeatingPush.js";
-import { buildIplanManagedRsvpMap, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
+import { auditRsvpParity, buildIplanManagedRsvpMap, computeGuestRsvpTotals, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
 import { rebaseOnLatest } from "./lib/realtimeMerge.js";
 import { isAdminEmail } from "./lib/adminConfig.js";
 import { findDuplicatePhones, describeDuplicates, phoneDigits } from "./lib/guestDuplicates.js";
@@ -2792,10 +2793,11 @@ const csvCell = (value) => {
   return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 };
 
-function Guests({ guests, setGuests, tables, setTables, categories, setCategories, guestFields = DEFAULT_GUEST_FIELDS_CONFIG, setGuestFields, weddingDate = null, dataLoading = false, dataUnavailable = false }) {
+function Guests({ guests, setGuests, tables, setTables, categories, setCategories, guestFields = DEFAULT_GUEST_FIELDS_CONFIG, setGuestFields, weddingDate = null, dataLoading = false, dataUnavailable = false, rsvpAudit = null, onOpenIplanSync = null, onApplyIplanSeats = null }) {
   const canEdit = useCanEdit();
   const fileRef = useRef(null);
   const addGuestFormRef = useRef(null);
+  const [rsvpAuditOpen, setRsvpAuditOpen] = useState(false);
   //  סגור כברירת מחדל: בנייד הטופס תופס מסך שלם, ורוב הביקורים הם בשביל חיפוש ועריכה.
   const [isAddGuestOpen, setIsAddGuestOpen] = useState(false);
   const addGuestToggleRef = useRef(null);
@@ -3040,32 +3042,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       ),
       drinkerRecords: guests.filter((g) => (Number(g.drinkers) || 0) > 0).length,
       gifts: guests.reduce((s, g) => s + (g.gift || 0), 0),
-      confirmedCount: guests.filter((g) => g.rsvp === "confirmed").length,
-      maybeCount: guests.filter((g) => g.rsvp === "maybe").length,
-      pendingCount: guests.filter((g) => g.rsvp === "pending").length,
-      declinedCount: guests.filter((g) => g.rsvp === "declined").length,
-      confirmedPeople: guests.reduce((s, g) => {
-        if (g.rsvp !== "confirmed") return s;
-        const seats = g.seats || 1;
-        return s + (g.attendingCount != null ? Math.max(0, Number(g.attendingCount) || 0) : seats);
-      }, 0),
-      maybePeople: guests.reduce(
-        (s, g) => s + (g.rsvp === "maybe" ? g.seats || 1 : 0),
-        0
-      ),
-      pendingPeople: guests.reduce(
-        (s, g) => s + (g.rsvp === "pending" ? g.seats || 1 : 0),
-        0
-      ),
-      declinedPeople: guests.reduce((s, g) => {
-        const seats = g.seats || 1;
-        if (g.rsvp === "declined") return s + seats;
-        if (g.rsvp === "confirmed") {
-          const att = g.attendingCount != null ? Math.max(0, Number(g.attendingCount) || 0) : seats;
-          return s + Math.max(0, seats - att);
-        }
-        return s;
-      }, 0),
+      ...computeGuestRsvpTotals(guests),
     };
   }, [guests]);
   const gifts = useMemo(() => giftTotals(guests), [guests]);
@@ -3890,6 +3867,111 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         </div>
       </Card>
 
+      {/* Always-on background iPlan RSVP parity indicator */}
+      {rsvpAudit && (() => {
+        const exact = rsvpAudit.exactMatch;
+        const pendingCnt = rsvpAudit.statusDiffs.filter((u) => u.kind !== "manual_local_only").length;
+        const whenStr = (() => {
+          const t = Date.parse(rsvpAudit.capturedAt || "");
+          if (!Number.isFinite(t)) return "";
+          return new Date(t).toLocaleString("he-IL", { dateStyle: "short", timeStyle: "short" });
+        })();
+        const sessionBroken = rsvpAudit.serverSync && !rsvpAudit.serverSync.ok;
+        const barTone = exact && !sessionBroken
+          ? "border-sage-200 bg-sage-50/75 text-sage-600"
+          : sessionBroken
+          ? "border-rose-200 bg-rose-50/80 text-rose-900"
+          : "border-amber-200 bg-amber-50/85 text-amber-950";
+        const deltaBadges = [
+          { key: "confirmed", label: "אישרו", our: rsvpAudit.ours.confirmedPeople, ip: rsvpAudit.iplan.confirmedPeople, d: rsvpAudit.deltas.confirmed },
+          { key: "maybe", label: "מתלבטים", our: rsvpAudit.ours.maybePeople, ip: rsvpAudit.iplan.maybePeople, d: rsvpAudit.deltas.maybe },
+          { key: "declined", label: "לא מגיעים", our: rsvpAudit.ours.declinedPeople, ip: rsvpAudit.iplan.declinedPeople, d: rsvpAudit.deltas.declined },
+          { key: "pending", label: "ממתינים", our: rsvpAudit.ours.pendingPeople, ip: rsvpAudit.iplan.pendingPeople, d: rsvpAudit.deltas.pending },
+        ].filter((b) => b.d !== 0);
+
+        return (
+          <div
+            data-testid="guests-iplan-rsvp-bar"
+            className={`flex flex-col gap-2.5 rounded-2xl border px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between ${barTone}`}
+          >
+            <div className="flex min-w-0 items-start gap-2 sm:items-center">
+              {exact && !sessionBroken ? (
+                <CheckCircle2 size={16} className="mt-0.5 shrink-0 text-sage-600 sm:mt-0" />
+              ) : (
+                <AlertTriangle size={16} className={`mt-0.5 shrink-0 sm:mt-0 ${sessionBroken ? "text-rose-600" : "text-amber-600"}`} />
+              )}
+              <div className="min-w-0 space-y-1 leading-snug">
+                <p className="font-bold">
+                  {exact
+                    ? "אישורי ההגעה תואמים 100% מול iPlan ✓"
+                    : rsvpAudit.totalIssues > 0
+                    ? `זוהו ${rsvpAudit.totalIssues} פערים באישורי ההגעה מול iPlan`
+                    : "זוהה הפרש בספירת האנשים מול iPlan"}
+                  {whenStr && (
+                    <span className="mr-1.5 text-[11px] font-medium text-slate-500">
+                      · עודכן <bdi dir="ltr">{whenStr}</bdi>
+                    </span>
+                  )}
+                </p>
+                {sessionBroken && (
+                  <p className="text-[11px] font-semibold text-rose-700">
+                    {rsvpAudit.serverSync.error === "session_expired"
+                      ? "נדרש חיבור מחדש: פתחו את iPlan במחשב עם התוסף."
+                      : "הבדיקה האחרונה מול iPlan נכשלה — יבוצע ניסיון חוזר בקרוב."}
+                  </p>
+                )}
+                {(deltaBadges.length > 0 || rsvpAudit.onlyInOurs.length > 0 || rsvpAudit.onlyInIplan.length > 0 || pendingCnt > 0) && (
+                  <div className="flex flex-wrap gap-1.5 pt-0.5 text-[11px] font-semibold">
+                    {deltaBadges.map((b) => (
+                      <span
+                        key={b.key}
+                        className="inline-flex items-center rounded-full bg-white/90 px-2 py-0.5 tabular-nums text-amber-900 ring-1 ring-amber-300/80"
+                      >
+                        {b.label}: <bdi dir="ltr">{b.our} / {b.ip} ({b.d > 0 ? `+${b.d}` : b.d})</bdi>
+                      </span>
+                    ))}
+                    {rsvpAudit.onlyInOurs.length > 0 && (
+                      <span className="inline-flex items-center rounded-full bg-white/90 px-2 py-0.5 text-slate-700 ring-1 ring-slate-300">
+                        {rsvpAudit.onlyInOurs.length} רק אצלנו
+                      </span>
+                    )}
+                    {rsvpAudit.onlyInIplan.length > 0 && (
+                      <span className="inline-flex items-center rounded-full bg-white/90 px-2 py-0.5 text-slate-700 ring-1 ring-slate-300">
+                        {rsvpAudit.onlyInIplan.length} רק ב־iPlan
+                      </span>
+                    )}
+                    {pendingCnt > 0 && (
+                      <span className="inline-flex items-center rounded-full bg-gold-100 px-2 py-0.5 text-gold-700 ring-1 ring-gold-300">
+                        {pendingCnt} ממתינים לעדכון
+                      </span>
+                    )}
+                  </div>
+                )}
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:items-center">
+              <button
+                type="button"
+                data-testid="guests-rsvp-audit-btn"
+                onClick={() => setRsvpAuditOpen(true)}
+                className="btn-secondary min-h-10 w-full justify-center px-3 text-xs sm:min-h-9 sm:w-auto"
+              >
+                {exact ? "דוח התאמה" : `צפה בפערים (${rsvpAudit.totalIssues})`}
+              </button>
+              {pendingCnt > 0 && onOpenIplanSync && (
+                <button
+                  type="button"
+                  onClick={onOpenIplanSync}
+                  className="btn-primary min-h-10 w-full justify-center px-3 text-xs sm:min-h-9 sm:w-auto"
+                >
+                  <RefreshCw size={13} /> עדכן מ־iPlan
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Add + import */}
       <Card tourId="guests-management">
         <div data-tour="guests-import-tools">
@@ -4584,6 +4666,17 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
           )}
         </div>
       </Card>
+
+      <IplanRsvpAuditModal
+        open={rsvpAuditOpen}
+        onClose={() => setRsvpAuditOpen(false)}
+        audit={rsvpAudit}
+        onOpenSyncModal={onOpenIplanSync}
+        onApplySeats={onApplyIplanSeats}
+        onFilterGuest={(name) =>
+          setFilters((f) => ({ ...f, search: name, rsvp: "all", category: "all" }))
+        }
+      />
 
       {columnsOpen && columnsPosition && createPortal(
         <div
@@ -12272,6 +12365,17 @@ function WeddingApp({
     return reconcileIplan({ guests, rows: iplanSnapshot.rows, iplanManagedRsvp });
   }, [guests, iplanSnapshot, iplanManagedRsvp]);
   const pendingIplanCount = iplanReconciliation?.updates.length || 0;
+  const iplanRsvpAudit = useMemo(() => {
+    if (!iplanSnapshot?.rows?.length) return null;
+    return auditRsvpParity({
+      guests,
+      rows: iplanSnapshot.rows,
+      iplanManagedRsvp,
+      capturedAt: iplanSnapshot.capturedAt || iplanSnapshot.syncedAt || null,
+      serverSync: iplanSnapshot.serverSync || null,
+    });
+  }, [guests, iplanSnapshot, iplanManagedRsvp]);
+
   const iplanCountCheck = useMemo(() => {
     if (!iplanReconciliation) return null;
     return {
@@ -14459,6 +14563,9 @@ function WeddingApp({
                 weddingDate={weddingDate ?? (cloudEnabled ? null : WEDDING_DATE)}
                 dataLoading={cloudEnabled && ["connecting", "loading"].includes(cloudStatus)}
                 dataUnavailable={cloudEnabled && cloudStatus === "error"}
+                rsvpAudit={canViewIplanBell ? iplanRsvpAudit : null}
+                onOpenIplanSync={canEdit && canViewIplanBell ? () => setIplanModalOpen(true) : null}
+                onApplyIplanSeats={canEdit && canViewIplanBell ? handleApplyIplanSeats : null}
               />
             </CategoriesContext.Provider>
           )}

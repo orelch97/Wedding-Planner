@@ -735,6 +735,7 @@ export function reconcileIplan({
         phone: row.phone || "",
         rsvp: row.rsvp,
         attendingCount: row.attendingCount,
+        invited: row.invited,
         hasResponse: row.hasResponse,
         reason: key ? "not_in_guest_list" : "missing_phone",
       });
@@ -999,4 +1000,269 @@ export function formatRsvpLabel(rsvp, attendingCount, seats = 1) {
     return "מתלבטים";
   }
   return "ממתין";
+}
+
+/**
+ * מחשב סיכומי אישורי הגעה מדויקים עבור המוזמנים במערכת שלנו,
+ * כולל שיוך נכון של פיצולי אישורים (למשל "1 מגיע, 1 מתלבט" → 1 במאשרים ו־1 במתלבטים,
+ * ולא במתנגדים/לא מגיעים).
+ */
+export function computeGuestRsvpTotals(guests = []) {
+  let confirmedCount = 0;
+  let confirmedPeople = 0;
+  let maybeCount = 0;
+  let maybePeople = 0;
+  let pendingCount = 0;
+  let pendingPeople = 0;
+  let declinedCount = 0;
+  let declinedPeople = 0;
+  let totalSeats = 0;
+  let totalRecords = 0;
+
+  for (const g of guests || []) {
+    if (!g) continue;
+    totalRecords++;
+    const seats = Math.max(1, Number(g.seats) || 1);
+    totalSeats += seats;
+    const rsvp = g.rsvp || "pending";
+    const split = isSplitRsvp(g) ? parseRsvpBreakdownText(g.iplanNotes) : null;
+
+    if (rsvp === "confirmed") {
+      confirmedCount++;
+      const att = g.attendingCount != null ? Math.max(0, Number(g.attendingCount) || 0) : seats;
+      confirmedPeople += att;
+      const remaining = Math.max(0, seats - att);
+      if (split && remaining > 0) {
+        const splitMaybe = Math.min(remaining, split.maybe || 0);
+        maybePeople += splitMaybe;
+        declinedPeople += Math.max(0, remaining - splitMaybe);
+      } else {
+        declinedPeople += remaining;
+      }
+    } else if (rsvp === "maybe") {
+      maybeCount++;
+      if (split) {
+        const splitMaybe = Math.min(seats, split.maybe || seats);
+        maybePeople += splitMaybe;
+        declinedPeople += Math.max(0, seats - splitMaybe);
+      } else {
+        maybePeople += seats;
+      }
+    } else if (rsvp === "declined") {
+      declinedCount++;
+      declinedPeople += seats;
+    } else {
+      pendingCount++;
+      pendingPeople += seats;
+    }
+  }
+
+  return {
+    confirmedCount,
+    confirmedPeople,
+    maybeCount,
+    maybePeople,
+    pendingCount,
+    pendingPeople,
+    declinedCount,
+    declinedPeople,
+    totalSeats,
+    totalRecords,
+  };
+}
+
+/**
+ * מחשב סיכומי אישורי הגעה עבור השורות שהתקבלו מ־iPlan,
+ * כך שההשוואה בין שתי המערכות תבוצע לפי אותה לוגיקה בדיוק.
+ */
+export function computeIplanRsvpTotals(rows = []) {
+  let confirmedCount = 0;
+  let confirmedPeople = 0;
+  let maybeCount = 0;
+  let maybePeople = 0;
+  let pendingCount = 0;
+  let pendingPeople = 0;
+  let declinedCount = 0;
+  let declinedPeople = 0;
+  let totalSeats = 0;
+  let totalRecords = 0;
+  let splitRowsCount = 0;
+
+  for (const raw of rows || []) {
+    const r = Array.isArray(raw) ? null : normalizeIplanRow(raw);
+    if (!r) continue;
+    totalRecords++;
+    const invited = Math.max(1, Number(r.invited) || 1);
+    totalSeats += invited;
+
+    if (r.rsvp === "confirmed") confirmedCount++;
+    else if (r.rsvp === "maybe") maybeCount++;
+    else if (r.rsvp === "declined") declinedCount++;
+    else pendingCount++;
+
+    if (r.breakdown) {
+      const b = r.breakdown;
+      const bConf = countOf(b.confirmed);
+      const bMaybe = countOf(b.maybe);
+      const bDecl = countOf(b.declined);
+      if ((bConf > 0 && (bMaybe > 0 || bDecl > 0)) || (bMaybe > 0 && bDecl > 0)) {
+        splitRowsCount++;
+      }
+      confirmedPeople += bConf;
+      maybePeople += bMaybe;
+      declinedPeople += bDecl;
+      const sum = bConf + bMaybe + bDecl;
+      if (sum < invited && !r.hasResponse) {
+        pendingPeople += invited - sum;
+      }
+    } else if (r.rsvp === "confirmed") {
+      const att = Math.max(1, Math.round(Number(r.attendingCount) || invited));
+      confirmedPeople += att;
+      declinedPeople += Math.max(0, invited - att);
+    } else if (r.rsvp === "maybe") {
+      maybePeople += invited;
+    } else if (r.rsvp === "declined") {
+      declinedPeople += invited;
+    } else {
+      pendingPeople += invited;
+    }
+  }
+
+  return {
+    confirmedCount,
+    confirmedPeople,
+    maybeCount,
+    maybePeople,
+    pendingCount,
+    pendingPeople,
+    declinedCount,
+    declinedPeople,
+    totalSeats,
+    totalRecords,
+    splitRowsCount,
+  };
+}
+
+/**
+ * בודק התאמה מלאה ברקע בין אישורי ההגעה במערכת שלנו לבין התמונה העדכנית מ־iPlan,
+ * ומחזיר פירוט מדויק של כל פער (כולל סטטוסים, רשומות חסרות, כפילויות, כיסאות ופיצולי אישורים).
+ */
+export function auditRsvpParity({
+  guests = [],
+  rows = [],
+  iplanManagedRsvp = null,
+  capturedAt = null,
+  serverSync = null,
+} = {}) {
+  const normalizedRows = (rows || []).map((r) => (Array.isArray(r) ? null : normalizeIplanRow(r))).filter(Boolean);
+  const rec = reconcileIplan({ guests, rows: normalizedRows, iplanManagedRsvp });
+  const ours = computeGuestRsvpTotals(guests);
+  const iplan = computeIplanRsvpTotals(normalizedRows);
+
+  const deltas = {
+    confirmed: ours.confirmedPeople - iplan.confirmedPeople,
+    maybe: ours.maybePeople - iplan.maybePeople,
+    declined: ours.declinedPeople - iplan.declinedPeople,
+    pending: ours.pendingPeople - iplan.pendingPeople,
+    records: ours.totalRecords - iplan.totalRecords,
+    seats: ours.totalSeats - iplan.totalSeats,
+  };
+
+  const guestById = new Map();
+  for (const g of guests || []) {
+    if (g) guestById.set(g.id, g);
+  }
+
+  const statusDiffs = [
+    ...rec.updates.map((u) => ({
+      ...u,
+      kind: u.isReset ? "reset_in_iplan" : "pending_update",
+    })),
+    ...rec.unansweredLocals.map((u) => ({
+      ...u,
+      kind: "manual_local_only",
+    })),
+  ];
+
+  const onlyInOurs = rec.missingInIplan.map((m) => {
+    const g = guestById.get(m.id);
+    const seats = Math.max(1, Number(g?.seats) || 1);
+    const rsvp = g?.rsvp || "pending";
+    const attendingCount =
+      rsvp === "confirmed"
+        ? g?.attendingCount != null
+          ? Math.max(0, Number(g.attendingCount) || 0)
+          : seats
+        : 0;
+    return {
+      id: m.id,
+      name: m.name,
+      phone: m.phone || "",
+      rsvp,
+      seats,
+      attendingCount,
+      category: g?.category || "",
+    };
+  });
+
+  const onlyInIplan = rec.unmatched.map((u) => ({
+    name: u.name,
+    phone: u.phone || "",
+    rsvp: u.rsvp,
+    attendingCount: u.attendingCount,
+    invited: Math.max(1, Number(u.invited) || 1),
+    hasResponse: u.hasResponse,
+    reason: u.reason,
+  }));
+
+  const ambiguous = rec.ambiguous;
+  const seatMismatches = rec.seatMismatches;
+
+  const splitGuests = [];
+  for (const r of normalizedRows) {
+    if (!r.breakdown) continue;
+    const b = r.breakdown;
+    const bConf = countOf(b.confirmed);
+    const bMaybe = countOf(b.maybe);
+    const bDecl = countOf(b.declined);
+    if ((bConf > 0 && (bMaybe > 0 || bDecl > 0)) || (bMaybe > 0 && bDecl > 0)) {
+      splitGuests.push({
+        name: r.name,
+        invited: Math.max(1, Number(r.invited) || 1),
+        rsvp: r.rsvp,
+        breakdown: { confirmed: bConf, maybe: bMaybe, declined: bDecl },
+      });
+    }
+  }
+
+  const totalIssues =
+    statusDiffs.length +
+    onlyInOurs.length +
+    onlyInIplan.length +
+    ambiguous.length +
+    seatMismatches.length;
+
+  const hasNumericGap =
+    deltas.confirmed !== 0 ||
+    deltas.maybe !== 0 ||
+    deltas.declined !== 0 ||
+    deltas.pending !== 0;
+
+  return {
+    exactMatch: totalIssues === 0 && !hasNumericGap,
+    hasNumericGap,
+    totalIssues,
+    matchedCount: rec.matchedCount,
+    ours,
+    iplan,
+    deltas,
+    statusDiffs,
+    onlyInOurs,
+    onlyInIplan,
+    ambiguous,
+    seatMismatches,
+    splitGuests,
+    capturedAt,
+    serverSync,
+  };
 }

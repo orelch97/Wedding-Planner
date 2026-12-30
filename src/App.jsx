@@ -1994,9 +1994,23 @@ function CustomFieldControl({ guest, field, canEdit, onChange, withLabel = false
   );
 }
 
+const GIFT_PAYMENT_METHODS = ["Credit Card", "Cash", "Bit", "Check", "Other"];
+const GIFT_PAYMENT_LABELS = {
+  "Credit Card": "אשראי",
+  Cash: "מזומן",
+  Bit: "ביט",
+  Check: "צ׳ק",
+  Other: "אחר",
+};
+
 const giftAmount = new Intl.NumberFormat("he-IL", { maximumFractionDigits: 0 });
 function giftDescription(g, status) {
-  if (status === "given") return `נתנו מתנה: ${fmt(Number(g.gift) || 0)}`;
+  if (status === "given") {
+    const methodLabel = GIFT_PAYMENT_LABELS[g?.giftMethod] || "";
+    return methodLabel
+      ? `נתנו מתנה: ${fmt(Number(g.gift) || 0)} (${methodLabel})`
+      : `נתנו מתנה: ${fmt(Number(g.gift) || 0)}`;
+  }
   if (status === "missing") return "אישרו הגעה ולא נתנו מתנה";
   return "";
 }
@@ -2005,6 +2019,7 @@ function giftDescription(g, status) {
 function GiftBadge({ g, status }) {
   if (!status) return null;
   const given = status === "given";
+  const methodLabel = given ? GIFT_PAYMENT_LABELS[g?.giftMethod] || "" : "";
   const description = giftDescription(g, status);
   return (
     <span
@@ -2014,11 +2029,13 @@ function GiftBadge({ g, status }) {
       data-testid="guest-gift-badge"
       data-gift-status={status}
       className={`inline-flex shrink-0 items-center justify-center gap-1 whitespace-nowrap rounded-full px-2 py-1 text-xs font-bold tabular-nums ring-1 ring-inset ${
-        given ? "bg-sage-50 text-sage-700 ring-sage-300" : "bg-amber-50 text-amber-800 ring-amber-300"
+        given ? "bg-sage-50 text-sage-600 ring-sage-300" : "bg-amber-50 text-amber-800 ring-amber-300"
       }`}
     >
       <Gift size={12} strokeWidth={2.75} aria-hidden="true" />
-      {given ? giftAmount.format(Number(g.gift) || 0) : "לא נתנו"}
+      {given
+        ? `${giftAmount.format(Number(g.gift) || 0)}${methodLabel ? ` · ${methodLabel}` : ""}`
+        : "לא נתנו"}
     </span>
   );
 }
@@ -2120,6 +2137,7 @@ const GuestRow = memo(function GuestRow({
   updateMention,
   updateSeats,
   updateGift,
+  updateGiftMethod,
   updateDrinkers,
   toggleFlag,
   updateRsvp,
@@ -2390,7 +2408,7 @@ const GuestRow = memo(function GuestRow({
         </div>
       </td>}
       {visibleColumns.gift && <td className="px-2 py-3">
-        <div data-testid="guest-gift-cell" data-gift-status={giftStatus ?? "none"} className="relative w-fit">
+        <div data-testid="guest-gift-cell" data-gift-status={giftStatus ?? "none"} className="relative flex w-fit items-center gap-1.5">
           <input
             type="number"
             min="0"
@@ -2402,12 +2420,26 @@ const GuestRow = memo(function GuestRow({
             aria-describedby={giftStatus === "missing" ? `gift-missing-${g.id}` : undefined}
             className={`min-h-11 w-20 rounded-lg border px-2 py-1 text-sm tabular-nums outline-none transition focus:border-gold-400 ${
               giftStatus === "given"
-                ? "border-sage-300 bg-sage-50/70 font-semibold text-sage-800"
+                ? "border-sage-300 bg-sage-50/70 font-semibold text-sage-600"
                 : giftStatus === "missing"
                   ? "border-amber-300 bg-amber-50/60"
                   : "border-slate-200 bg-white"
             }`}
           />
+          <select
+            value={g.giftMethod || ""}
+            disabled={!canEdit}
+            onChange={(e) => updateGiftMethod?.(g.id, e.target.value)}
+            aria-label={`אופן קבלת מתנה — ${g.name || "מוזמן"}`}
+            className="min-h-11 w-24 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700 outline-none transition focus:border-gold-400 disabled:bg-slate-50 disabled:text-slate-400"
+          >
+            <option value="">אמצעי…</option>
+            {GIFT_PAYMENT_METHODS.map((m) => (
+              <option key={m} value={m}>
+                {GIFT_PAYMENT_LABELS[m]}
+              </option>
+            ))}
+          </select>
           {giftStatus === "missing" && (
             <span
               id={`gift-missing-${g.id}`}
@@ -2448,6 +2480,7 @@ const GuestCard = memo(function GuestCard({
   updateMention,
   updateSeats,
   updateGift,
+  updateGiftMethod,
   updateDrinkers,
   toggleFlag,
   updateRsvp,
@@ -2526,48 +2559,6 @@ const GuestCard = memo(function GuestCard({
           placeholder="שם האורח"
           className="min-h-11 min-w-0 flex-1 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-base font-semibold text-slate-800 outline-none focus:border-gold-400 sm:pointer-fine:min-h-0 sm:pointer-fine:text-sm"
         />
-        {/*  סיכום בשורה עצמה: מספר הכיסאות ונקודת צבע לסטטוס, כדי
-            שלא יהיה צורך לפתוח כרטיס רק כדי לראות אותם.  */}
-        {!open && (
-          <span className="flex shrink-0 items-center gap-1.5 text-xs text-slate-500">
-            {duplicateNote && (
-              <button
-                type="button"
-                onClick={() => setOpen(true)}
-                data-duplicate-phone
-                aria-label={duplicateNote}
-                title={duplicateNote}
-                className="-m-1.5 grid h-11 w-11 place-items-center rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-              >
-                <span className="grid h-8 w-8 place-items-center rounded-lg bg-amber-50 text-amber-600 ring-1 ring-amber-300">
-                  <AlertTriangle size={15} />
-                </span>
-              </button>
-            )}
-            {splitNote && (
-              <span
-                role="img"
-                aria-label={splitNote}
-                title={splitNote}
-                data-testid="guest-split-rsvp"
-                className="rounded-full bg-amber-100 px-1.5 py-px text-[11px] font-bold leading-4 text-amber-800 ring-1 ring-amber-300"
-              >
-                פיצול
-              </span>
-            )}
-            <GiftBadge g={g} status={giftStatus} />
-            <span
-              role="img"
-              data-testid="guest-rsvp-pill"
-              title={rsvpKey === "declined" ? rsvpLabel : `${rsvpLabel} · ${headcount} אנשים`}
-              aria-label={rsvpKey === "declined" ? `אישור הגעה: ${rsvpLabel}` : `אישור הגעה: ${rsvpLabel}, ${headcount} אנשים`}
-              className={`inline-flex min-w-[2.75rem] items-center justify-center gap-1 rounded-full px-2 py-1 text-xs font-bold tabular-nums ring-1 ring-inset ${rsvpPill.className}`}
-            >
-              <RsvpIcon size={12} strokeWidth={2.75} aria-hidden="true" />
-              {rsvpKey === "declined" ? "לא" : headcount}
-            </span>
-          </span>
-        )}
         <button
           type="button"
           onClick={() => setOpen((v) => !v)}
@@ -2587,6 +2578,44 @@ const GuestCard = memo(function GuestCard({
           <Trash2 size={18} />
         </button>
       </div>
+      {!open && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 pr-11 text-xs text-slate-500">
+          <span
+            role="img"
+            data-testid="guest-rsvp-pill"
+            title={rsvpKey === "declined" ? rsvpLabel : `${rsvpLabel} · ${headcount} אנשים`}
+            aria-label={rsvpKey === "declined" ? `אישור הגעה: ${rsvpLabel}` : `אישור הגעה: ${rsvpLabel}, ${headcount} אנשים`}
+            className={`inline-flex min-w-[2.75rem] items-center justify-center gap-1 rounded-full px-2 py-1 text-xs font-bold tabular-nums ring-1 ring-inset ${rsvpPill.className}`}
+          >
+            <RsvpIcon size={12} strokeWidth={2.75} aria-hidden="true" />
+            {rsvpKey === "declined" ? "לא" : headcount}
+          </span>
+          <GiftBadge g={g} status={giftStatus} />
+          {splitNote && (
+            <span
+              role="img"
+              aria-label={splitNote}
+              title={splitNote}
+              data-testid="guest-split-rsvp"
+              className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-bold leading-4 text-amber-800 ring-1 ring-amber-300"
+            >
+              פיצול
+            </span>
+          )}
+          {duplicateNote && (
+            <button
+              type="button"
+              onClick={() => setOpen(true)}
+              data-duplicate-phone
+              aria-label={duplicateNote}
+              title={duplicateNote}
+              className="inline-flex min-h-8 items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700 ring-1 ring-amber-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+            >
+              <AlertTriangle size={13} /> כפילות
+            </button>
+          )}
+        </div>
+      )}
 
       {open && (
       <>
@@ -2634,7 +2663,7 @@ const GuestCard = memo(function GuestCard({
             ))}
           </select>
         </label>
-        <label className="text-xs font-medium text-slate-500">
+        <label className="col-span-2 text-xs font-medium text-slate-500">
           כיסאות
           <input
             type="number"
@@ -2664,6 +2693,23 @@ const GuestCard = memo(function GuestCard({
               giftStatus === "given" ? "!border-sage-300 !bg-sage-50/70 font-semibold" : giftStatus === "missing" ? "!border-amber-300 !bg-amber-50/60" : ""
             }`}
           />
+        </label>
+        <label className="text-xs font-medium text-slate-500">
+          אופן קבלת מתנה
+          <select
+            value={g.giftMethod || ""}
+            disabled={!canEdit}
+            onChange={(e) => updateGiftMethod?.(g.id, e.target.value)}
+            aria-label={`אופן קבלת מתנה — ${g.name || "מוזמן"}`}
+            className={field}
+          >
+            <option value="">לא צוין</option>
+            {GIFT_PAYMENT_METHODS.map((m) => (
+              <option key={m} value={m}>
+                {GIFT_PAYMENT_LABELS[m]}
+              </option>
+            ))}
+          </select>
         </label>
         {giftStatus === "missing" && (
           <p className="col-span-2 -mt-1 flex items-center gap-1.5 text-xs font-medium text-amber-700">
@@ -3280,6 +3326,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         drinkers: form.drinkers ? Math.max(1, Number(form.seats) || 1) : 0,
         rsvp: "pending",
         gift: 0,
+        giftMethod: "",
         custom: Object.fromEntries(
           customFields.flatMap((f) => {
             const raw = formCustom[f.key];
@@ -3316,6 +3363,12 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
   const updateGift = useCallback((id, gift) => {
     setGuests((prev) =>
       prev.map((g) => (g.id === id ? { ...g, gift: Number(gift) || 0 } : g))
+    );
+  }, [setGuests]);
+
+  const updateGiftMethod = useCallback((id, giftMethod) => {
+    setGuests((prev) =>
+      prev.map((g) => (g.id === id ? { ...g, giftMethod: String(giftMethod || "") } : g))
     );
   }, [setGuests]);
 
@@ -3623,7 +3676,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
       return;
     }
     const header =
-      "שם,נייד,קטגוריה,אזכור,כיסאות,גלאט,שיבוץ,כנראה יבוא,לשקול,אישור הגעה,כמה אישרו,מתנה" +
+      "שם,נייד,קטגוריה,אזכור,כיסאות,גלאט,שיבוץ,כנראה יבוא,לשקול,אישור הגעה,כמה אישרו,מתנה,אמצעי מתנה" +
       customFields.map((f) => `,${csvCell(f.label)}`).join("");
     const esc = (v) => {
       const s = String(v ?? "");
@@ -3650,6 +3703,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
         RSVP[g.rsvp]?.label || "",
         attending,
         g.gift || 0,
+        GIFT_PAYMENT_LABELS[g.giftMethod] || g.giftMethod || "",
         ...customFields.map((f) => {
           const value = guestFieldValue(g, f);
           return f.type === "number" ? value || "" : value ? "כן" : "";
@@ -4598,6 +4652,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
                   updateMention={updateMention}
                   updateSeats={updateSeats}
                   updateGift={updateGift}
+                  updateGiftMethod={updateGiftMethod}
                   updateDrinkers={updateDrinkers}
                   toggleFlag={toggleFlag}
                   updateRsvp={updateRsvp}
@@ -4641,6 +4696,7 @@ function Guests({ guests, setGuests, tables, setTables, categories, setCategorie
               updateMention={updateMention}
               updateSeats={updateSeats}
               updateGift={updateGift}
+              updateGiftMethod={updateGiftMethod}
               updateDrinkers={updateDrinkers}
               toggleFlag={toggleFlag}
               updateRsvp={updateRsvp}

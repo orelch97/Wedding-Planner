@@ -581,56 +581,32 @@ export function reconcileIplan({
   iplanManagedRsvp = null,
 } = {}) {
   const normalizedRows = (rows || []).map((r) => (Array.isArray(r) ? null : normalizeIplanRow(r))).filter(Boolean);
+  const allGuests = (guests || []).filter(Boolean);
 
-  // מיפוי מוזמנים שלנו לפי כל מפתחות הטלפון (phoneKeys) ולפי שם מנורמל
+  // =========================================================================
+  // מעבר 1: התאמה לפי טלפון בלבד על כל הרשומות (כך שרשומה בלי טלפון
+  // לעולם לא "תגנוב" או תיצור כפילות מול רשומה אחרת עם אותו שם שכן יש לה נייד)
+  // =========================================================================
   const guestsByKey = new Map();
-  const guestsByName = new Map();
-  const guestsByNameNoParens = new Map();
-  for (const g of guests || []) {
-    if (!g) continue;
+  for (const g of allGuests) {
     for (const key of phoneKeys(g.phone)) {
       const list = guestsByKey.get(key);
       if (list) list.push(g);
       else guestsByKey.set(key, [g]);
     }
-    const nameKey = normalizeGuestName(g.name);
-    if (nameKey) {
-      const nList = guestsByName.get(nameKey);
-      if (nList) nList.push(g);
-      else guestsByName.set(nameKey, [g]);
-    }
-    const noParensKey = normalizeGuestNameWithoutParens(g.name);
-    if (noParensKey) {
-      const npList = guestsByNameNoParens.get(noParensKey);
-      if (npList) npList.push(g);
-      else guestsByNameNoParens.set(noParensKey, [g]);
-    }
   }
 
-  // ספירת הופעות של כל phoneKey ושם ב-iPlan כדי לזהות כפילויות
   const iplanByKey = new Map();
-  const iplanByName = new Map();
-  const iplanByNameNoParens = new Map();
-  for (const row of normalizedRows) {
-    const key = phoneKey(row.phone) || phoneKey(row.landline);
-    if (key) {
+  const rowPhoneKeys = normalizedRows.map((row) => [
+    ...new Set([...phoneKeys(row.phone), ...phoneKeys(row.landline)]),
+  ]);
+  normalizedRows.forEach((row, idx) => {
+    for (const key of rowPhoneKeys[idx]) {
       const list = iplanByKey.get(key);
       if (list) list.push(row);
       else iplanByKey.set(key, [row]);
     }
-    const nameKey = normalizeGuestName(row.name);
-    if (nameKey) {
-      const nList = iplanByName.get(nameKey);
-      if (nList) nList.push(row);
-      else iplanByName.set(nameKey, [row]);
-    }
-    const noParensKey = normalizeGuestNameWithoutParens(row.name);
-    if (noParensKey) {
-      const npList = iplanByNameNoParens.get(noParensKey);
-      if (npList) npList.push(row);
-      else iplanByNameNoParens.set(noParensKey, [row]);
-    }
-  }
+  });
 
   const updates = [];
   const unansweredLocals = [];
@@ -638,57 +614,145 @@ export function reconcileIplan({
   const ambiguous = [];
   const seatMismatches = [];
   const handledAmbiguousKeys = new Set();
+  const ambiguousGuestIds = new Set();
   const matchedGuestIds = new Set();
+  const handledRowIdx = new Set();
+  const matchedPairs = [];
   let unchangedCount = 0;
-  let matchedCount = 0;
 
-  for (const row of normalizedRows) {
-    const key = phoneKey(row.phone) || phoneKey(row.landline);
-    const nameKey = normalizeGuestName(row.name);
+  normalizedRows.forEach((row, idx) => {
+    const pks = rowPhoneKeys[idx];
+    if (!pks.length) return;
 
-    let guest = null;
-
-    if (key) {
-      const matchingGuests = guestsByKey.get(key) || [];
-      const matchingIplanRows = iplanByKey.get(key) || [];
-
-      if (matchingGuests.length > 1 || matchingIplanRows.length > 1) {
-        if (!handledAmbiguousKeys.has(key)) {
-          handledAmbiguousKeys.add(key);
-          ambiguous.push({
-            phoneKey: key,
-            phone: row.phone || matchingGuests[0]?.phone || "",
-            iplanRows: matchingIplanRows.map((r) => ({
-              name: r.name,
-              rsvp: r.rsvp,
-              attendingCount: r.attendingCount,
-            })),
-            guests: matchingGuests.map((g) => ({
-              id: g.id,
-              name: g.name,
-              phone: g.phone,
-              rsvp: g.rsvp || "pending",
-            })),
-            reason: matchingGuests.length > 1 ? "duplicate_guest_phone" : "duplicate_iplan_phone",
-          });
-        }
-        continue;
+    const dupKey = pks.find(
+      (pk) => (guestsByKey.get(pk) || []).length > 1 || (iplanByKey.get(pk) || []).length > 1
+    );
+    if (dupKey) {
+      handledRowIdx.add(idx);
+      const matchingGuests = guestsByKey.get(dupKey) || [];
+      const matchingIplanRows = iplanByKey.get(dupKey) || [];
+      for (const mg of matchingGuests) ambiguousGuestIds.add(mg.id);
+      if (!handledAmbiguousKeys.has(dupKey)) {
+        handledAmbiguousKeys.add(dupKey);
+        ambiguous.push({
+          phoneKey: dupKey,
+          phone: row.phone || matchingGuests[0]?.phone || "",
+          iplanRows: matchingIplanRows.map((r) => ({
+            name: r.name,
+            rsvp: r.rsvp,
+            attendingCount: r.attendingCount,
+          })),
+          guests: matchingGuests.map((g) => ({
+            id: g.id,
+            name: g.name,
+            phone: g.phone,
+            rsvp: g.rsvp || "pending",
+          })),
+          reason: matchingGuests.length > 1 ? "duplicate_guest_phone" : "duplicate_iplan_phone",
+        });
       }
-
-      if (matchingGuests.length === 1) {
-        guest = matchingGuests[0];
-      }
+      return;
     }
 
-    // התאמת גיבוי לפי שם ייחודי מדויק כאשר לא נמצאה התאמה לפי טלפון
-    if (!guest && nameKey) {
-      const byNameGuests = (guestsByName.get(nameKey) || []).filter((g) => !matchedGuestIds.has(g.id));
-      const byNameIplan = iplanByName.get(nameKey) || [];
+    const candidateGuestsMap = new Map();
+    for (const pk of pks) {
+      for (const g of guestsByKey.get(pk) || []) {
+        candidateGuestsMap.set(g.id, g);
+      }
+    }
+    const candidateGuests = Array.from(candidateGuestsMap.values());
+    if (candidateGuests.length > 1) {
+      handledRowIdx.add(idx);
+      for (const cg of candidateGuests) ambiguousGuestIds.add(cg.id);
+      const ambKey = `multi:${pks.sort().join("|")}`;
+      if (!handledAmbiguousKeys.has(ambKey)) {
+        handledAmbiguousKeys.add(ambKey);
+        ambiguous.push({
+          phoneKey: ambKey,
+          phone: row.phone || row.landline || "",
+          iplanRows: [{ name: row.name, rsvp: row.rsvp, attendingCount: row.attendingCount }],
+          guests: candidateGuests.map((g) => ({
+            id: g.id,
+            name: g.name,
+            phone: g.phone,
+            rsvp: g.rsvp || "pending",
+          })),
+          reason: "duplicate_guest_phone",
+        });
+      }
+      return;
+    }
+
+    if (candidateGuests.length === 1) {
+      const guest = candidateGuests[0];
+      if (!matchedGuestIds.has(guest.id)) {
+        matchedGuestIds.add(guest.id);
+        handledRowIdx.add(idx);
+        matchedPairs.push({ row, guest, matchedBy: "phone" });
+      }
+    }
+  });
+
+  // =========================================================================
+  // מעבר 2: התאמה לפי שם ייחודי (ואז ללא סוגריים) אך ורק בין הרשומות
+  // שנותרו ללא התאמה ממעבר הטלפון!
+  // =========================================================================
+  const remainingGuests = allGuests.filter(
+    (g) => !matchedGuestIds.has(g.id) && !ambiguousGuestIds.has(g.id)
+  );
+  const remainingRows = normalizedRows
+    .map((row, idx) => ({ row, idx, pks: rowPhoneKeys[idx] }))
+    .filter(({ idx }) => !handledRowIdx.has(idx));
+
+  const remGuestsByName = new Map();
+  const remGuestsByNoParens = new Map();
+  for (const g of remainingGuests) {
+    const nameKey = normalizeGuestName(g.name);
+    if (nameKey) {
+      const list = remGuestsByName.get(nameKey);
+      if (list) list.push(g);
+      else remGuestsByName.set(nameKey, [g]);
+    }
+    const npKey = normalizeGuestNameWithoutParens(g.name);
+    if (npKey) {
+      const list = remGuestsByNoParens.get(npKey);
+      if (list) list.push(g);
+      else remGuestsByNoParens.set(npKey, [g]);
+    }
+  }
+
+  const remIplanByName = new Map();
+  const remIplanByNoParens = new Map();
+  for (const { row } of remainingRows) {
+    const nameKey = normalizeGuestName(row.name);
+    if (nameKey) {
+      const list = remIplanByName.get(nameKey);
+      if (list) list.push(row);
+      else remIplanByName.set(nameKey, [row]);
+    }
+    const npKey = normalizeGuestNameWithoutParens(row.name);
+    if (npKey) {
+      const list = remIplanByNoParens.get(npKey);
+      if (list) list.push(row);
+      else remIplanByNoParens.set(npKey, [row]);
+    }
+  }
+
+  for (const { row, pks } of remainingRows) {
+    const nameKey = normalizeGuestName(row.name);
+    let guest = null;
+
+    if (nameKey) {
+      const byNameGuests = (remGuestsByName.get(nameKey) || []).filter(
+        (g) => !matchedGuestIds.has(g.id)
+      );
+      const byNameIplan = remIplanByName.get(nameKey) || [];
 
       if (byNameGuests.length === 1 && byNameIplan.length === 1) {
         guest = byNameGuests[0];
-      } else if (byNameGuests.length > 1 && (!key || byNameGuests.some((g) => !phoneKey(g.phone)))) {
+      } else if (byNameGuests.length > 1) {
         const ambKey = `name:${nameKey}`;
+        for (const bg of byNameGuests) ambiguousGuestIds.add(bg.id);
         if (!handledAmbiguousKeys.has(ambKey)) {
           handledAmbiguousKeys.add(ambKey);
           ambiguous.push({
@@ -712,17 +776,13 @@ export function reconcileIplan({
       }
 
       if (!guest) {
-        const noParensKey = normalizeGuestNameWithoutParens(row.name);
-        if (noParensKey) {
-          const npGuests = (guestsByNameNoParens.get(noParensKey) || []).filter(
+        const npKey = normalizeGuestNameWithoutParens(row.name);
+        if (npKey) {
+          const npGuests = (remGuestsByNoParens.get(npKey) || []).filter(
             (g) => !matchedGuestIds.has(g.id)
           );
-          const npIplan = iplanByNameNoParens.get(noParensKey) || [];
-          if (
-            npGuests.length === 1 &&
-            npIplan.length === 1 &&
-            (!phoneKey(npGuests[0].phone) || !key)
-          ) {
+          const npIplan = remIplanByNoParens.get(npKey) || [];
+          if (npGuests.length === 1 && npIplan.length === 1) {
             guest = npGuests[0];
           }
         }
@@ -737,13 +797,21 @@ export function reconcileIplan({
         attendingCount: row.attendingCount,
         invited: row.invited,
         hasResponse: row.hasResponse,
-        reason: key ? "not_in_guest_list" : "missing_phone",
+        reason: pks.length ? "not_in_guest_list" : "missing_phone",
       });
       continue;
     }
 
     matchedGuestIds.add(guest.id);
-    matchedCount++;
+    matchedPairs.push({ row, guest, matchedBy: "name" });
+  }
+
+  // =========================================================================
+  // מעבר 3: השוואת סטטוסים, כיסאות ופיצולי אישורים על כל הזוגות שהותאמו
+  // =========================================================================
+  const matchedCount = matchedPairs.length;
+
+  for (const { row, guest } of matchedPairs) {
 
     const seats = Math.max(1, Number(guest.seats) || 1);
     const iplanInvited = Math.round(Number(row.invited) || 0);
@@ -821,7 +889,6 @@ export function reconcileIplan({
     }
   }
 
-  const ambiguousGuestIds = new Set(ambiguous.flatMap((a) => a.guests.map((g) => g.id)));
   const missingInIplan = (guests || [])
     .filter((g) => g && !matchedGuestIds.has(g.id) && !ambiguousGuestIds.has(g.id))
     .map((g) => ({ id: g.id, name: g.name || "ללא שם", phone: g.phone || "" }));

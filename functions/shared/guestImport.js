@@ -29,6 +29,7 @@ const ALIASES = {
   rsvp: ["אישור הגעה", "אישורי הגעה", "סטטוס", "rsvp", "status"],
   attendingCount: ["כמה אישרו", "מאושרים", "attending"],
   gift: ["מתנה", "מתנות", "gift"],
+  giftMethod: ["אמצעי מתנה", "אופן קבלת מתנה", "אמצעי תשלום", "סוג מתנה", "gift method", "giftmethod"],
 };
 
 /*  סדר קנוני לקבצים בלי שורת כותרת.  */
@@ -187,6 +188,17 @@ function parseRsvp(s) {
   return "pending";
 }
 
+function parseGiftMethod(raw) {
+  const t = String(raw ?? "").trim().toLowerCase();
+  if (!t) return "";
+  if (/אשראי|כרטיס|credit/i.test(t)) return "Credit Card";
+  if (/מזומן|cash/i.test(t)) return "Cash";
+  if (/ביט|bit/i.test(t)) return "Bit";
+  if (/צ['׳`]?ק|שיק|צק|check|cheque/i.test(t)) return "Check";
+  if (/אחר|other/i.test(t)) return "Other";
+  return "";
+}
+
 /*  מספרים שמגיעים מ-Excel עשויים לכלול רווחים או פסיקי אלפים.  */
 function toNumber(raw) {
   const s = String(raw ?? "").replace(/[,\s₪]/g, "");
@@ -312,6 +324,7 @@ export function rowsToGuests(rows, { categories = [], customFields = [] } = {}) 
       rsvp,
       attendingCount,
       gift: Math.max(0, Math.round(toNumber(get(cells, "gift")))),
+      giftMethod: parseGiftMethod(get(cells, "giftMethod")),
       ...(customIdx.length ? { custom: Object.fromEntries(customIdx.flatMap(([field, at]) => {
         const raw = String(cells[at] ?? "").trim();
         const value = field.type === "number" ? Math.max(0, Math.round(toNumber(raw))) : truthy(raw);

@@ -142,9 +142,9 @@ console.log("\n3. גיליון \u201eמוזמנים\u201d");
 const G = readSheet("מוזמנים");
 const guestHeaders = [
   "מס׳", "שם", "נייד", "קטגוריה", "כיסאות", "אישור הגעה",
-  "כמה אישרו", "כנראה יבוא", "לשקול", "גלאט", "שותים", "מתנה", "מצב מתנה", "שולחן", "אזכור",
+  "כמה אישרו", "כנראה יבוא", "לשקול", "גלאט", "שותים", "מתנה", "אמצעי מתנה", "מצב מתנה", "שולחן", "אזכור",
 ];
-check("כל 15 העמודות קיימות ובסדר הנכון", JSON.stringify(G.headers) === JSON.stringify(guestHeaders), G.headers.join(" | "));
+check("כל 16 העמודות קיימות ובסדר הנכון", JSON.stringify(G.headers) === JSON.stringify(guestHeaders), G.headers.join(" | "));
 check(`כל ${SEED_GUESTS.length} המוזמנים יורדו`, G.rows.length === SEED_GUESTS.length, `${G.rows.length}`);
 
 const byId = new Map(G.rows.map((r) => [Number(r["מס׳"]), r]));

@@ -100,6 +100,7 @@ export function buildSheets({
       { header: "כמה אישרו", key: "attendingCount", width: 12 },
       ...fieldColumns,
       { header: "מתנה", key: "gift", width: 12, numFmt: "#,##0" },
+      { header: "אמצעי מתנה", key: "giftMethod", width: 14 },
       { header: "מצב מתנה", key: "giftStatus", width: 12 },
       { header: "שולחן", key: "table", width: 18 },
       { header: "אזכור", key: "mention", width: 30 },
@@ -128,6 +129,10 @@ export function buildSheets({
         //  מספר ולא כן/לא: רשומה אחת יכולה להיות משפחה שבה חלק שותים.
         drinkers: Math.min(seats, num(g.drinkers)),
         gift: num(g.gift),
+        giftMethod:
+          ({ "Credit Card": "אשראי", Cash: "מזומן", Bit: "ביט", Check: "צ׳ק", Other: "אחר" })[
+            g.giftMethod
+          ] || text(g.giftMethod),
         giftStatus: giftStatusLabel(g),
         table: tableOfGuest.get(g.id)?.name || UNASSIGNED,
         mention: text(g.mention),
@@ -353,6 +358,11 @@ export function validateBackupPayload(data) {
   const collections = ["guests", "tables", "vendors", "budget", "checklist", "vendorAttachments"];
   if (!collections.slice(0, 5).some((key) => Array.isArray(data[key]))) return false;
   if (collections.some((key) => Object.hasOwn(data, key) && (!Array.isArray(data[key]) || !data[key].every(record)))) return false;
+  if (Array.isArray(data.guests)) {
+    for (const g of data.guests) {
+      if (g.giftMethod != null && typeof g.giftMethod !== "string") return false;
+    }
+  }
   if (Array.isArray(data.tables)) {
     for (const t of data.tables) {
       if (t.reserveGuestIds != null && !Array.isArray(t.reserveGuestIds)) return false;

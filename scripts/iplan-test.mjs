@@ -772,6 +772,45 @@ await check("auditRsvpParity detects exact match and reports all discrepancy typ
   assert.equal(computeIplanRsvpTotals(driftRows).maybePeople, 3);
 });
 
+await check("two-pass reconcileIplan matches ALL phones first so row order never creates duplicate-name ambiguity", () => {
+  const guests = [
+    { id: 1, name: "דני כהן", phone: "050-111-1111", seats: 2, rsvp: "pending" },
+    { id: 2, name: "דני כהן", phone: "", seats: 1, rsvp: "pending" },
+  ];
+  // Phone-less row intentionally placed FIRST in iPlan rows
+  const rows = [
+    { name: "דני כהן", phone: "", invited: 1, rsvp: "confirmed", attendingCount: 1, hasResponse: true },
+    { name: "דני כהן", phone: "0501111111", invited: 2, rsvp: "declined", attendingCount: 0, hasResponse: true },
+  ];
+  const result = reconcileIplan({ guests, rows });
+  assert.equal(result.ambiguous.length, 0);
+  assert.equal(result.unmatched.length, 0);
+  assert.equal(result.missingInIplan.length, 0);
+  assert.equal(result.matchedCount, 2);
+  const byId = Object.fromEntries(result.updates.map((u) => [u.guestId, u]));
+  assert.equal(byId[1].toRsvp, "declined");
+  assert.equal(byId[2].toRsvp, "confirmed");
+  assert.equal(byId[2].toAttendingCount, 1);
+});
+
+await check("two-pass reconcileIplan falls back to unique name and name-without-parens when phone differs or is missing", () => {
+  const guests = [
+    { id: 10, name: "אורטל אלעזר (הבת של עופרה)", phone: "052-000-0000", seats: 2, rsvp: "pending" },
+    { id: 11, name: "רועי לוי", phone: "", seats: 1, rsvp: "pending" },
+  ];
+  const rows = [
+    { name: "אורטל אלעזר", phone: "054-999-9999", invited: 2, rsvp: "confirmed", attendingCount: 2, hasResponse: true },
+    { name: "רועי לוי", phone: "", invited: 1, rsvp: "maybe", attendingCount: 0, hasResponse: true },
+  ];
+  const result = reconcileIplan({ guests, rows });
+  assert.equal(result.matchedCount, 2);
+  assert.equal(result.unmatched.length, 0);
+  assert.equal(result.missingInIplan.length, 0);
+  const byId = Object.fromEntries(result.updates.map((u) => [u.guestId, u]));
+  assert.equal(byId[10].toRsvp, "confirmed");
+  assert.equal(byId[11].toRsvp, "maybe");
+});
+
 console.log(`\niPlan checks: ${passed} passed, ${failed} failed\n`);
 process.exit(failed ? 1 : 0);
 

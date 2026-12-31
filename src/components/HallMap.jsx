@@ -1278,6 +1278,11 @@ export default function HallMap({
     return map;
   }, [waitingGuests, guestSeats]);
 
+  const totalWaitingSeats = useMemo(
+    () => waitingGuests.reduce((sum, g) => sum + guestSeats(g), 0),
+    [waitingGuests, guestSeats]
+  );
+
   const quickAddList = useMemo(() => {
     if (!addToTableOpen || !selectedTable) return [];
     const q = addSearch.trim().toLowerCase();
@@ -2156,18 +2161,23 @@ export default function HallMap({
                   className="min-h-10 w-full rounded-xl border border-slate-200 bg-white pr-8 pl-3 text-sm outline-none focus:border-gold-400 focus:ring-2 focus:ring-gold-200"
                 />
               </div>
-              <div className={`grid gap-2 ${categories.length > 0 ? "grid-cols-2" : "grid-cols-1"}`}>
-                {categories.length > 0 && (
+              <div className={`grid gap-2 ${allCategories.length > 0 ? "grid-cols-2" : "grid-cols-1"}`}>
+                {allCategories.length > 0 && (
                   <select
                     value={waitCat}
                     onChange={(e) => setWaitCat(e.target.value)}
                     aria-label="סינון ממתינים לפי קטגוריה"
                     className="filter-select min-h-10 min-w-0 text-xs"
                   >
-                    <option value="all">כל הקטגוריות</option>
-                    {categories.map((c) => (
-                      <option key={c} value={c}>{c}</option>
-                    ))}
+                    <option value="all">כל הקטגוריות ({totalWaitingSeats})</option>
+                    {allCategories.map((c) => {
+                      const seats = waitingSeatsByCategory.get(c) || 0;
+                      return (
+                        <option key={c} value={c}>
+                          {c} ({seats})
+                        </option>
+                      );
+                    })}
                   </select>
                 )}
                 <select
@@ -2492,12 +2502,12 @@ export default function HallMap({
                               aria-label="סינון ממתינים להוספה לפי קטגוריה"
                               className="filter-select min-h-10 min-w-0 flex-1 text-xs"
                             >
-                              <option value="all">כל הקטגוריות</option>
+                              <option value="all">כל הקטגוריות ({totalWaitingSeats})</option>
                               {allCategories.map((c) => {
                                 const seats = waitingSeatsByCategory.get(c) || 0;
                                 return (
                                   <option key={c} value={c}>
-                                    {seats > 0 ? `${c} (${seats})` : c}
+                                    {c} ({seats})
                                   </option>
                                 );
                               })}

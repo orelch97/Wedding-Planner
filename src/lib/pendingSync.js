@@ -1,6 +1,7 @@
 /* Unsynced-change journal: rows that differ from the last confirmed cloud copy survive a reload
  * and are re-applied on the next load instead of being overwritten by the cloud snapshot. */
 import { ENTITIES } from "./entityMap.js";
+import { mergeTableGuestIds3Way } from "./seatingIntegrity.js";
 
 const normalizeId = (key, id) => (key === "vendors" ? String(id) : Number(id));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -34,7 +35,13 @@ export function mergeRow(key, local, base, remote) {
   const merged = { ...remoteDoc };
   for (const field of Object.keys(localDoc)) {
     if (same(localDoc[field], baseDoc[field])) continue;
-    if (!same(remoteDoc[field], baseDoc[field]) && !same(remoteDoc[field], localDoc[field])) return null;
+    if (!same(remoteDoc[field], baseDoc[field]) && !same(remoteDoc[field], localDoc[field])) {
+      if (key === "tables" && (field === "guestIds" || field === "reserveGuestIds")) {
+        merged[field] = mergeTableGuestIds3Way(baseDoc[field], localDoc[field], remoteDoc[field]);
+        continue;
+      }
+      return null;
+    }
     merged[field] = localDoc[field];
   }
   return { ...cfg.fromDoc(merged), _version: remote._version };

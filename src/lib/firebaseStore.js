@@ -375,6 +375,127 @@ export async function cloudSyncDataset(
   const normalizeId = (id) => key === "vendors" ? String(id) : Number(id);
   const currentIds = new Set(rows.map((row) => normalizeId(row.id)));
   const removedIds = [...prevIds].filter((id) => !currentIds.has(normalizeId(id)));
+  const changedUpserts = [];
+  for (const row of rows) {
+    const data = cfg.toDoc(row);
+    const base = baseline.get(data.id);
+    const baseData = base ? cfg.toDoc(base) : null;
+    const localChanges = baseData
+      ? Object.keys(data).filter((field) => JSON.stringify(data[field]) !== JSON.stringify(baseData[field]))
+      : Object.keys(data);
+    if (!localChanges.length) continue;
+    changedUpserts.push({
+      row,
+      data,
+      base,
+      recordRef: doc(weddingCol(weddingId, cfg.col), String(data.id)),
+    });
+  }
+  const removedOps = removedIds.map((id) => ({
+    id,
+    normalizedId: normalizeId(id),
+    base: baseline.get(normalizeId(id)),
+    recordRef: doc(weddingCol(weddingId, cfg.col), String(id)),
+  }));
+
+  //  Tables must commit atomically: a move or swap modifies two table documents, and a partial
+  //  write on conflict/disconnect would leave the same guest seated at two tables at once.
+  const totalTableOps = changedUpserts.length + removedOps.length;
+  if (key === "tables" && totalTableOps > 0 && totalTableOps <= BATCH_LIMIT) {
+    try {
+      const committed = await runTransaction(db, async (transaction) => {
+        // Phase 1: ALL reads before ANY write (Firestore transaction requirement).
+        const [upsertSnaps, removeSnaps] = await Promise.all([
+          Promise.all(changedUpserts.map((op) => transaction.get(op.recordRef))),
+          Promise.all(removedOps.map((op) => transaction.get(op.recordRef))),
+        ]);
+
+        // Phase 2: Validate every affected table before writing any.
+        const upsertPlans = changedUpserts.map((op, index) => {
+          const snapshot = upsertSnaps[index];
+          const remote = snapshot.exists() ? snapshot.data() : null;
+          if (remote && !remote.deletedAt && JSON.stringify(cfg.toDoc(cfg.fromDoc(remote))) === JSON.stringify(op.data)) {
+            return { op, skipWrite: true, revision: Number(remote.revision) || 0 };
+          }
+          if (!remote && op.base && !allowRestore) {
+            throw Object.assign(new Error(`Record ${key}/${op.data.id} was removed remotely.`), { code: "sync_conflict" });
+          }
+          if (remote && !op.base && !allowRestore) {
+            throw Object.assign(new Error(`Record ${key}/${op.data.id} already exists remotely.`), { code: "sync_conflict" });
+          }
+          if (remote?.deletedAt && !allowRestore) {
+            throw Object.assign(new Error(`Record ${key}/${op.data.id} was deleted remotely.`), { code: "sync_conflict" });
+          }
+          const actualVersion = Number(remote?.revision) || 0;
+          const expectedVersion = Number(op.base?._version) || 0;
+          if (remote && actualVersion !== expectedVersion && !allowRestore) {
+            throw Object.assign(
+              new Error(`Stale revision for ${key}/${op.data.id}.`),
+              { code: "sync_conflict" }
+            );
+          }
+          return { op, skipWrite: false, revision: actualVersion + 1 };
+        });
+
+        const removePlans = removedOps.map((op, index) => {
+          const snapshot = removeSnaps[index];
+          if ((!snapshot.exists() || snapshot.get("deletedAt")) && !allowRestore) {
+            return { op, skipWrite: true };
+          }
+          const actualVersion = Number(snapshot.get("revision")) || 0;
+          const expectedVersion = Number(op.base?._version) || 0;
+          if ((!op.base || actualVersion !== expectedVersion) && !allowRestore) {
+            throw Object.assign(new Error(`Cannot delete stale ${key}/${op.id}.`), { code: "sync_conflict" });
+          }
+          return { op, skipWrite: false, revision: actualVersion + 1 };
+        });
+
+        // Phase 3: Apply all writes together inside the single transaction.
+        for (const plan of upsertPlans) {
+          if (plan.skipWrite) continue;
+          const payload = {
+            ...plan.op.data,
+            revision: plan.revision,
+            deletedAt: null,
+            updatedAt: serverTimestamp(),
+          };
+          transaction.set(plan.op.recordRef, payload, { mergeFields: Object.keys(payload) });
+        }
+        for (const plan of removePlans) {
+          if (plan.skipWrite) continue;
+          transaction.set(plan.op.recordRef, {
+            deletedAt: serverTimestamp(),
+            revision: plan.revision,
+            updatedAt: serverTimestamp(),
+          }, { merge: true });
+        }
+
+        return {
+          upserted: upsertPlans.map((plan) => ({
+            id: plan.op.data.id,
+            row: plan.op.row,
+            revision: plan.revision,
+          })),
+          removed: removePlans.map((plan) => plan.op.normalizedId),
+        };
+      });
+
+      // Phase 4: Update baseline only after the transaction commits.
+      for (const item of committed.upserted) {
+        baseline.set(item.id, { ...item.row, _version: item.revision });
+      }
+      for (const id of committed.removed) {
+        baseline.delete(id);
+      }
+      return currentIds;
+    } catch (error) {
+      if (error?.code === "sync_conflict") {
+        throw Object.assign(error, { conflictCount: 1 });
+      }
+      throw error;
+    }
+  }
+
   //  One conflicting record must not block every other edit in the dataset from being saved.
   const conflicts = [];
   const runGuarded = async (write) => {
@@ -386,16 +507,7 @@ export async function cloudSyncDataset(
     }
   };
 
-  for (const row of rows) {
-    const data = cfg.toDoc(row);
-    const base = baseline.get(data.id);
-    const baseData = base ? cfg.toDoc(base) : null;
-    const localChanges = baseData
-      ? Object.keys(data).filter((field) => JSON.stringify(data[field]) !== JSON.stringify(baseData[field]))
-      : Object.keys(data);
-    if (!localChanges.length) continue;
-
-    const recordRef = doc(weddingCol(weddingId, cfg.col), String(data.id));
+  for (const { row, data, base, recordRef } of changedUpserts) {
     await runGuarded(async () => {
     const revision = await runTransaction(db, async (transaction) => {
       const snapshot = await transaction.get(recordRef);
@@ -438,9 +550,7 @@ export async function cloudSyncDataset(
     });
   }
 
-  for (const id of removedIds) {
-    const base = baseline.get(normalizeId(id));
-    const recordRef = doc(weddingCol(weddingId, cfg.col), String(id));
+  for (const { id, normalizedId, base, recordRef } of removedOps) {
     await runGuarded(async () => {
     await runTransaction(db, async (transaction) => {
       const snapshot = await transaction.get(recordRef);
@@ -456,7 +566,7 @@ export async function cloudSyncDataset(
         updatedAt: serverTimestamp(),
       }, { merge: true });
     });
-    baseline.delete(normalizeId(id));
+    baseline.delete(normalizedId);
     });
   }
 

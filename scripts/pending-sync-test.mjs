@@ -72,5 +72,63 @@ const guest = (id, patch = {}) => ({ id, name: `g${id}`, phone: "", category: ""
   check("empty journal is a no-op", eq(reapplyPending("guests", remote, null).rows, remote));
 }
 
+// tables 3-way set merge
+{
+  const table = (id, patch = {}) => ({
+    id,
+    name: `שולחן ${id}`,
+    subtitle: "",
+    type: "standard",
+    guestIds: [],
+    reserveGuestIds: [],
+    capacity: null,
+    x: 100,
+    y: 100,
+    rotation: 0,
+    shape: "square",
+    finish: "linen",
+    _version: 1,
+    ...patch,
+  });
+
+  const base = table(21, { guestIds: [10, 11], reserveGuestIds: [10], _version: 5 });
+  const localRemoved = table(21, { guestIds: [11], reserveGuestIds: [], _version: 5 });
+  const remoteAdded = table(21, { guestIds: [10, 11, 20], reserveGuestIds: [10], _version: 6 });
+  const mergedRemoveAdd = mergeRow("tables", localRemoved, base, remoteAdded);
+  check(
+    "tables 3-way merge keeps remote addition and applies local removal",
+    mergedRemoveAdd && eq(mergedRemoveAdd.guestIds, [11, 20]) && eq(mergedRemoveAdd.reserveGuestIds, []) && mergedRemoveAdd._version === 6
+  );
+
+  const localAdded = table(21, { guestIds: [10, 11, 30], reserveGuestIds: [10, 30], _version: 5 });
+  const remoteRemoved = table(21, { guestIds: [11], reserveGuestIds: [], _version: 6 });
+  const mergedAddRemove = mergeRow("tables", localAdded, base, remoteRemoved);
+  check(
+    "tables 3-way merge keeps local addition and applies remote removal",
+    mergedAddRemove && eq(mergedAddRemove.guestIds, [11, 30]) && eq(mergedAddRemove.reserveGuestIds, [30])
+  );
+
+  const localRes = table(21, { guestIds: [10, 11, 12], reserveGuestIds: [11], _version: 5 });
+  const remoteRes = table(21, { guestIds: [11, 12], reserveGuestIds: [12], _version: 6 });
+  const mergedRes = mergeRow("tables", localRes, table(21, { guestIds: [10, 11, 12], reserveGuestIds: [], _version: 5 }), remoteRes);
+  check(
+    "tables 3-way merge merges reserveGuestIds concurrently and drops removed guests",
+    mergedRes && eq(mergedRes.guestIds, [11, 12]) && eq(mergedRes.reserveGuestIds, [12, 11])
+  );
+
+  const localRenamed = table(21, { name: "שולחן א", _version: 5 });
+  const remoteRenamed = table(21, { name: "שולחן ב", _version: 6 });
+  check("tables scalar field conflict still returns null", mergeRow("tables", localRenamed, base, remoteRenamed) === null);
+
+  const reloaded = reapplyPending("tables", [remoteAdded], {
+    upserts: [{ row: localRemoved, base }],
+    removes: [],
+  });
+  check(
+    "reapplyPending merges concurrent tables guestIds without conflicts",
+    reloaded.applied === 1 && reloaded.conflicts.length === 0 && eq(reloaded.rows[0].guestIds, [11, 20])
+  );
+}
+
 console.log(`Pending sync checks: ${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -38,6 +38,10 @@ import { HallSketchAiModal } from "./HallSketchAiModal.jsx";
 import { SwapTableModal } from "./SwapTableModal.jsx";
 import { extractTableNumber } from "../lib/iplanSeatingPush.js";
 import {
+  formatGuestDisambiguator,
+  getDuplicateGuestNameSet,
+} from "../lib/seatingIntegrity.js";
+import {
   DECOR_KINDS,
   GROUP_COLORS,
   HALL_BOUNDS,
@@ -397,6 +401,13 @@ export default function HallMap({
     [tables]
   );
 
+  const duplicateGuestNames = useMemo(() => getDuplicateGuestNameSet(guests), [guests]);
+
+  const moveGuestRef = useRef(moveGuest);
+  useEffect(() => {
+    moveGuestRef.current = moveGuest;
+  }, [moveGuest]);
+
   const waitingGuests = useMemo(
     () => guests.filter((g) => g.rsvp === "confirmed" && !assignedIds.has(g.id)),
     [guests, assignedIds]
@@ -431,18 +442,23 @@ export default function HallMap({
   );
 
   const activeAssignGuest = useMemo(
-    () => (assignGuestId != null ? guestById[assignGuestId] || null : null),
-    [assignGuestId, guestById]
+    () =>
+      assignGuestId != null && !assignedIds.has(assignGuestId)
+        ? guestById[assignGuestId] || null
+        : null,
+    [assignGuestId, assignedIds, guestById]
   );
+
+  const movingSourceTable = useMemo(() => {
+    if (!movingState || movingState.fromTableId == null || movingState.guestId == null) return null;
+    const src = tables.find((t) => t.id === movingState.fromTableId) || null;
+    if (!src || !Array.isArray(src.guestIds)) return null;
+    return src.guestIds.some((id) => Number(id) === Number(movingState.guestId)) ? src : null;
+  }, [movingState, tables]);
 
   const activeMovingGuest = useMemo(
-    () => (movingState?.guestId != null ? guestById[movingState.guestId] || null : null),
-    [movingState, guestById]
-  );
-
-  const movingSourceTable = useMemo(
-    () => (movingState?.fromTableId != null ? tables.find((t) => t.id === movingState.fromTableId) || null : null),
-    [movingState, tables]
+    () => (movingSourceTable && movingState?.guestId != null ? guestById[movingState.guestId] || null : null),
+    [movingSourceTable, movingState, guestById]
   );
 
   const draggingGuest = useMemo(
@@ -617,17 +633,19 @@ export default function HallMap({
       if (out.length >= 10) break;
       if (!`${g.name || ""} ${g.phone || ""}`.toLowerCase().includes(q)) continue;
       const tbl = tableByGuest.get(g.id) || null;
+      const dupLabel = formatGuestDisambiguator(g, duplicateGuestNames);
+      const baseSub = tbl ? `יושב ב־${tbl.name}` : g.rsvp === "confirmed" ? "ממתין לשיבוץ" : "טרם אישר הגעה";
       out.push({
         kind: "guest",
         id: `g-${g.id}`,
         label: g.name,
-        sub: tbl ? `יושב ב־${tbl.name}` : g.rsvp === "confirmed" ? "ממתין לשיבוץ" : "טרם אישר הגעה",
+        sub: dupLabel ? `${baseSub} · ${dupLabel}` : baseSub,
         guest: g,
         table: tbl,
       });
     }
     return out.slice(0, 10);
-  }, [searchQuery, tables, guests, seatsUsed, tableCapacity]);
+  }, [searchQuery, tables, guests, seatsUsed, tableCapacity, duplicateGuestNames]);
 
   const handleToggleHostess = () => {
     setHostessMode((prev) => {
@@ -684,15 +702,17 @@ export default function HallMap({
       const isReserve = Boolean(
         tbl && Array.isArray(tbl.reserveGuestIds) && tbl.reserveGuestIds.includes(g.id)
       );
+      const dupLabel = formatGuestDisambiguator(g, duplicateGuestNames);
+      const baseSub = tbl
+        ? `${tbl.name}${tbl.subtitle ? ` · ${tbl.subtitle}` : ""}`
+        : g.rsvp === "confirmed"
+        ? "טרם שובץ"
+        : "טרם אישר הגעה";
       matchingGuests.push({
         kind: "guest",
         id: `hg-${g.id}`,
         label: g.name,
-        sub: tbl
-          ? `${tbl.name}${tbl.subtitle ? ` · ${tbl.subtitle}` : ""}`
-          : g.rsvp === "confirmed"
-          ? "טרם שובץ"
-          : "טרם אישר הגעה",
+        sub: dupLabel ? `${baseSub} · ${dupLabel}` : baseSub,
         guest: g,
         table: tbl,
         isReserve,
@@ -702,7 +722,7 @@ export default function HallMap({
       String(a.label || "").localeCompare(String(b.label || ""), "he")
     );
     return [...matchingTables, ...matchingGuests];
-  }, [hostessMode, hostessQuery, tables, guests, seatsUsed, tableCapacity]);
+  }, [hostessMode, hostessQuery, tables, guests, seatsUsed, tableCapacity, duplicateGuestNames]);
 
   const handleSelectSearchResult = (res) => {
     setSearchQuery("");
@@ -767,7 +787,8 @@ export default function HallMap({
         notify?.(`אין מספיק מקום פנוי ב־${t.name}`, { tone: "error" });
         return;
       }
-      assign(tableId, guestId);
+      const ok = assign(tableId, guestId);
+      if (ok === false) return;
       setAssignGuestId(null);
       setSelectedTableId(tableId);
       notify?.(`${g.name} שובצו ל־${t.name}`, {
@@ -1026,8 +1047,9 @@ export default function HallMap({
       const { fromTableId, guestId } = movingState;
       const srcTable = tables.find((x) => x.id === fromTableId);
       const wasReserve = Array.isArray(srcTable?.reserveGuestIds) && srcTable.reserveGuestIds.includes(guestId);
-      moveGuest(fromTableId, t.id, guestId, { silent: true });
+      const moved = moveGuest(fromTableId, t.id, guestId, { silent: true });
       setMovingState(null);
+      if (moved === false) return;
       setSelectedTableId(t.id);
       notify?.(
         wasReserve
@@ -1037,7 +1059,7 @@ export default function HallMap({
           tone: "success",
           action: {
             label: "ביטול",
-            onClick: () => moveGuest(t.id, fromTableId, guestId),
+            onClick: () => moveGuestRef.current(t.id, fromTableId, guestId),
           },
         }
       );
@@ -2170,8 +2192,9 @@ export default function HallMap({
             ) : (
               <ul className="space-y-1.5">
                 {filteredWaiting.map((g) => {
-                  const isPicking = assignGuestId === g.id;
+                  const isPicking = activeAssignGuest?.id === g.id;
                   const seats = guestSeats(g);
+                  const phoneTag = formatGuestDisambiguator(g, duplicateGuestNames, { includeCategory: false });
                   return (
                     <li
                       key={g.id}
@@ -2189,7 +2212,14 @@ export default function HallMap({
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="min-w-0 flex-1">
-                          <p className="truncate font-semibold text-slate-800">{g.name}</p>
+                          <p className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-800">
+                            <span className="truncate">{g.name}</span>
+                            {phoneTag && (
+                              <span className="inline-flex shrink-0 items-center rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-800 ring-1 ring-sky-200">
+                                {phoneTag}
+                              </span>
+                            )}
+                          </p>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
                             <span className="inline-flex items-center gap-1 rounded-full bg-linen-100 px-2 py-0.5 font-semibold text-slate-700 tabular-nums">
                               {seats} {seats === 1 ? "מקום" : "מקומות"}
@@ -2491,11 +2521,19 @@ export default function HallMap({
                         {quickAddList.length === 0 ? (
                           <li className="py-2 text-center text-xs text-slate-500">אין ממתינים זמינים</li>
                         ) : (
-                          quickAddList.map(({ g, fits }) => (
+                          quickAddList.map(({ g, fits }) => {
+                            const phoneTag = formatGuestDisambiguator(g, duplicateGuestNames, { includeCategory: false });
+                            return (
                             <li key={g.id} className="flex items-center justify-between gap-2 rounded-xl bg-white px-2.5 py-2 text-xs">
                               <div className="min-w-0 flex-1">
-                                <p className="truncate font-medium text-slate-700">
-                                  {g.name} <span className="text-slate-400">({guestSeats(g)})</span>
+                                <p className="flex flex-wrap items-center gap-1 font-medium text-slate-700">
+                                  <span className="truncate">{g.name}</span>
+                                  <span className="text-slate-400">({guestSeats(g)})</span>
+                                  {phoneTag && (
+                                    <span className="inline-flex shrink-0 items-center rounded-full bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 ring-1 ring-sky-200">
+                                      {phoneTag}
+                                    </span>
+                                  )}
                                 </p>
                                 {g.category && (
                                   <p className="mt-0.5 flex items-center gap-1 text-[11px] text-slate-500">
@@ -2521,7 +2559,8 @@ export default function HallMap({
                                 {fits ? "שבץ" : "אין מקום"}
                               </button>
                             </li>
-                          ))
+                            );
+                          })
                         )}
                       </ul>
                     </div>
@@ -2538,6 +2577,7 @@ export default function HallMap({
                         if (!g) return null;
                         const notConfirmed = g.rsvp !== "confirmed";
                         const isReserve = reserveSet.has(gid);
+                        const phoneTag = formatGuestDisambiguator(g, duplicateGuestNames, { includeCategory: false });
                         return (
                           <li
                             key={gid}
@@ -2553,6 +2593,11 @@ export default function HallMap({
                               <p className={`flex flex-wrap items-center gap-1.5 font-medium ${notConfirmed ? "text-slate-400 line-through" : isReserve ? "text-amber-950" : "text-slate-800"}`}>
                                 <span className="truncate">{g.name}</span>
                                 <span className="text-xs text-slate-400">({guestSeats(g)})</span>
+                                {phoneTag && (
+                                  <span className="inline-flex shrink-0 items-center rounded-full bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 ring-1 ring-sky-200">
+                                    {phoneTag}
+                                  </span>
+                                )}
                                 {isReserve && !notConfirmed && !effectiveCanEdit && (
                                   <span className="inline-flex items-center rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">
                                     רזרבה
@@ -3011,7 +3056,7 @@ export default function HallMap({
                 const isSelected = selectedTableId === t.id;
                 const isHighlighted = highlightTableId === t.id;
                 const isDragOver = dragState?.overTableId === t.id;
-                const isMovingSource = Boolean(movingState && movingState.fromTableId === t.id);
+                const isMovingSource = Boolean(activeMovingGuest && movingState && movingState.fromTableId === t.id);
                 const fitsActive = activeGuestForFit
                   ? !isMovingSource && tableFitsGuest(t, activeGuestForFit)
                   : false;

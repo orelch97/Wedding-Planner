@@ -177,6 +177,13 @@ import { HallSketchAiModal } from "./components/HallSketchAiModal.jsx";
 import { SwapTableModal } from "./components/SwapTableModal.jsx";
 import { SeatingPrintPacket } from "./components/SeatingPrintPacket.jsx";
 import { compareTablesByOrder, getTableCapacity, normalizeHallLayout, planIplanHallSeed, planTableSwap } from "./lib/hallLayout.js";
+import {
+  applyAssignGuest,
+  applyMoveGuest,
+  findDuplicateSeatings,
+  formatGuestDisambiguator,
+  getDuplicateGuestNameSet,
+} from "./lib/seatingIntegrity.js";
 import { pushSeatingViaExtension, verifySeatingViaExtension } from "./lib/iplanSeatingBridge.js";
 import { computeSeatingSignature, extractTableNumber } from "./lib/iplanSeatingPush.js";
 import { auditRsvpParity, buildIplanManagedRsvpMap, computeGuestRsvpTotals, reconcileIplan, selectAutoIplanChanges, SPLIT_RSVP_PREFIX } from "./lib/iplanSync.js";
@@ -6469,6 +6476,8 @@ function Seating({
 
   const searchTerm = search.trim();
   const guestSeats = seatingGuestSeats;
+  const duplicateSeatings = useMemo(() => findDuplicateSeatings(tables), [tables]);
+  const duplicateGuestNames = useMemo(() => getDuplicateGuestNameSet(guests), [guests]);
 
   //  כל מוזמן שמשובץ תופס מקום, גם אם ה-RSVP שלו השתנה אחרי השיבוץ.
   const seatsUsed = (t) =>
@@ -6494,29 +6503,42 @@ function Seating({
   }
 
   function assign(tableId, guestId) {
-    if (!guestId) return;
+    if (!guestId) return false;
     const gid = Number(guestId);
-    if (guestById[gid]?.rsvp !== "confirmed") {
+    const guest = guestById[gid];
+    if (guest?.rsvp !== "confirmed") {
       notify("אפשר לשבץ רק מוזמנים שאישרו הגעה", { tone: "error" });
-      return;
+      return false;
+    }
+    const existingTable = tables.find(
+      (t) => Array.isArray(t.guestIds) && t.guestIds.some((id) => Number(id) === gid)
+    );
+    if (existingTable) {
+      if (existingTable.id !== tableId) {
+        notify(`${guest.name} כבר משובצים בשולחן “${existingTable.name}”`, { tone: "info" });
+      }
+      return false;
     }
     const table = tables.find((t) => t.id === tableId);
-    if (!table) return;
-    //  הגנה מפני כפילות: id כפול היה נספר פעמיים בתפוסה ונותן מפתח React כפול.
-    if (table.guestIds.includes(gid)) return;
+    if (!table) return false;
     //  בדיקת קיבולת גם כאן ולא רק ברשימת הבחירה: שתי לחיצות מהירות או שני
     //  מכשירים שמשבצים באותו רגע יכולים לחרוג מהקיבולת.
-    if (seatsUsed(table) + guestSeats(guestById[gid]) > tableCapacity(table)) {
+    if (seatsUsed(table) + guestSeats(guest) > tableCapacity(table)) {
       notify(`אין מספיק מקום פנוי בשולחן “${table.name}”`, { tone: "error" });
-      return;
+      return false;
     }
-    setTables((prev) =>
-      prev.map((t) =>
-        t.id === tableId && !t.guestIds.includes(gid)
-          ? { ...t, guestIds: [...t.guestIds, gid] }
-          : t
-      )
-    );
+    setTables((prev) => {
+      const latestTable = prev.find((t) => t.id === tableId);
+      if (!latestTable) return prev;
+      const latestUsed = (latestTable.guestIds || []).reduce(
+        (sum, id) => sum + (guestById[id] ? guestSeats(guestById[id]) : 0),
+        0
+      );
+      if (latestUsed + guestSeats(guest) > tableCapacity(latestTable)) return prev;
+      const res = applyAssignGuest(prev, tableId, gid);
+      return res.ok ? res.tables : prev;
+    });
+    return true;
   }
 
   function unassign(tableId, guestId) {
@@ -6536,37 +6558,31 @@ function Seating({
   }
 
   function moveGuest(fromId, toId, guestId, { silent = false } = {}) {
+    const gid = Number(guestId);
     const fromTable = tables.find((t) => t.id === fromId);
     const target = tables.find((t) => t.id === toId);
-    const g = guestById[guestId];
-    if (!target || !g || target.guestIds.includes(guestId)) return;
+    const g = guestById[gid];
+    if (!fromTable || !target || !g || fromId === toId || !Number.isFinite(gid)) return false;
+    if (!(fromTable.guestIds || []).some((id) => Number(id) === gid)) return false;
+    if ((target.guestIds || []).some((id) => Number(id) === gid)) return false;
     if (seatsUsed(target) + guestSeats(g) > tableCapacity(target)) {
       notify(`אין מספיק מקום פנוי בשולחן “${target.name}”`, { tone: "error" });
-      return;
+      return false;
     }
-    const wasReserve = Array.isArray(fromTable?.reserveGuestIds) && fromTable.reserveGuestIds.includes(guestId);
-    setTables((prev) =>
-      prev.map((t) => {
-        if (t.id === fromId) {
-          return {
-            ...t,
-            guestIds: t.guestIds.filter((id) => id !== guestId),
-            reserveGuestIds: (Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : []).filter(
-              (id) => id !== guestId
-            ),
-          };
-        }
-        if (t.id === toId && !t.guestIds.includes(guestId)) {
-          const prevRes = Array.isArray(t.reserveGuestIds) ? t.reserveGuestIds : [];
-          return {
-            ...t,
-            guestIds: [...t.guestIds, guestId],
-            reserveGuestIds: wasReserve && !prevRes.includes(guestId) ? [...prevRes, guestId] : prevRes,
-          };
-        }
-        return t;
-      })
-    );
+    const wasReserve =
+      Array.isArray(fromTable.reserveGuestIds) &&
+      fromTable.reserveGuestIds.some((id) => Number(id) === gid);
+    setTables((prev) => {
+      const latestTarget = prev.find((t) => t.id === toId);
+      if (!latestTarget) return prev;
+      const latestUsed = (latestTarget.guestIds || []).reduce(
+        (sum, id) => sum + (guestById[id] ? guestSeats(guestById[id]) : 0),
+        0
+      );
+      if (latestUsed + guestSeats(g) > tableCapacity(latestTarget)) return prev;
+      const res = applyMoveGuest(prev, fromId, toId, gid);
+      return res.ok ? res.tables : prev;
+    });
     if (!silent) {
       notify(
         wasReserve
@@ -6575,6 +6591,7 @@ function Seating({
         { tone: "success" }
       );
     }
+    return true;
   }
 
   async function swapTables(sourceId, targetId, { swapSubtitles = true } = {}) {
@@ -7056,6 +7073,67 @@ function Seating({
           </div>
         );
       })()}
+
+      {duplicateSeatings.length > 0 && (
+        <div
+          role="alert"
+          data-testid="duplicate-seating-alert"
+          className="mb-3 rounded-2xl border border-rose-300 bg-rose-50/95 p-3.5 text-rose-900 shadow-xs"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle size={18} className="mt-0.5 shrink-0 text-rose-600" aria-hidden="true" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <div>
+                <p className="text-sm font-bold">
+                  זוהה שיבוץ כפול באותו זמן בכמה שולחנות
+                </p>
+                <p className="text-xs text-rose-800/90">
+                  אותה רשומת מוזמן מופיעה ביותר משולחן אחד. מומלץ להסיר את השיבוץ המיותר כדי למנוע טעות בספירה ובסנכרון.
+                </p>
+              </div>
+              <ul className="space-y-1.5">
+                {duplicateSeatings.map((item) => {
+                  const g = guestById[item.guestId];
+                  const dupLabel = formatGuestDisambiguator(g, duplicateGuestNames);
+                  return (
+                    <li
+                      key={item.guestId}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-white/90 px-3 py-2 text-xs ring-1 ring-rose-200"
+                    >
+                      <span className="flex min-w-0 flex-wrap items-center gap-1.5 font-semibold text-slate-800">
+                        <span>{g?.name || `רשומה ${item.guestId}`}</span>
+                        {dupLabel && (
+                          <span className="inline-flex items-center rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-800 ring-1 ring-sky-200">
+                            {dupLabel}
+                          </span>
+                        )}
+                        <span className="font-normal text-rose-700">
+                          · מופיע ב־{item.tables.map((tbl) => tbl.name).join(", ")}
+                        </span>
+                      </span>
+                      {canEdit && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {item.tables.map((tbl) => (
+                            <button
+                              key={tbl.id}
+                              type="button"
+                              onClick={() => unassign(tbl.id, item.guestId)}
+                              className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[11px] font-bold text-rose-700 transition hover:bg-rose-100"
+                            >
+                              <X size={12} aria-hidden="true" />
+                              הסר מ־{tbl.name}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </div>
+        </div>
+      )}
 
       <div data-testid="seating-summary" className="mb-3 grid grid-cols-2 gap-2 sm:grid-cols-4">
         {[
@@ -7548,6 +7626,7 @@ function Seating({
                   const isReserve = reserveSet.has(id);
                   const isSearchMatch =
                     cardsSearchState.active && cardsSearchState.matchedGuestIds.has(id);
+                  const dupLabel = formatGuestDisambiguator(g, duplicateGuestNames);
                   return (
                     <li
                       key={id}
@@ -7569,6 +7648,11 @@ function Seating({
                           {g.name}
                         </span>
                         <span className="text-xs text-slate-400">({guestSeats(g)})</span>
+                        {dupLabel && (
+                          <span className="inline-flex items-center rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-800 ring-1 ring-sky-200">
+                            {dupLabel}
+                          </span>
+                        )}
                         {isReserve && !notConfirmed && !canEdit && (
                           <span className="inline-flex items-center rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800 ring-1 ring-amber-300">
                             רזרבה
@@ -7712,15 +7796,22 @@ function Seating({
 
             <div className="-mx-1 min-h-0 flex-1 overflow-auto px-1">
               <ul className="space-y-1.5">
-                {pickerList.map((g) => (
+                {pickerList.map((g) => {
+                  const phoneTag = formatGuestDisambiguator(g, duplicateGuestNames, { includeCategory: false });
+                  return (
                   <li key={g.id}>
                     <button
                       onClick={() => assign(pickerTable.id, g.id)}
                       className="flex min-h-12 w-full items-center justify-between gap-2 rounded-xl border border-linen-300 bg-linen-50 px-3 py-2.5 text-right text-sm shadow-sm transition hover:border-gold-400 hover:bg-gold-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gold-400"
                     >
-                      <span className="flex items-center gap-2">
+                      <span className="flex flex-wrap items-center gap-2">
                         <span className="font-semibold text-slate-800">{g.name}</span>
                         <CategoryBadge category={g.category} />
+                        {phoneTag && (
+                          <span className="inline-flex items-center rounded-full bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-800 ring-1 ring-sky-200">
+                            {phoneTag}
+                          </span>
+                        )}
                       </span>
                       <span className="flex items-center gap-2 text-xs text-slate-400">
                         <span className="tabular-nums">{guestSeats(g)} מק'</span>
@@ -7728,7 +7819,8 @@ function Seating({
                       </span>
                     </button>
                   </li>
-                ))}
+                  );
+                })}
                 {pickerList.length === 0 && (
                   <li className="py-8 text-center text-sm text-slate-400">
                     אין מוזמנים זמינים שתואמים לסינון

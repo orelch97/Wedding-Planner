@@ -6320,9 +6320,9 @@ function Seating({
 }) {
   const canEdit = useCanEdit();
   const categories = useContext(CategoriesContext);
-  const canUseHallMap = Boolean(canEdit);
-  const [seatingView, setSeatingView] = useState("cards");
-  const effectiveView = canUseHallMap ? seatingView : "cards";
+  const canUseHallMap = true;
+  const [seatingView, setSeatingView] = useState("map");
+  const effectiveView = seatingView;
   const [newTable, setNewTable] = useState({ name: "", subtitle: "", type: "standard" });
   const [search, setSearch] = useState("");
   const [cardsSearch, setCardsSearch] = useState("");
@@ -6811,65 +6811,50 @@ function Seating({
         }
       />
 
-      {canUseHallMap && (
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <div
-            role="tablist"
-            aria-label="תצוגת סידור ההושבה"
-            className="inline-flex w-full rounded-xl bg-linen-100 p-1 ring-1 ring-linen-200 sm:w-auto"
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <div
+          role="tablist"
+          aria-label="תצוגת סידור ההושבה"
+          className="inline-flex w-full rounded-xl bg-linen-100 p-1 ring-1 ring-linen-200 sm:w-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveView === "map"}
+            onClick={() => setSeatingView("map")}
+            className={`min-h-10 flex-1 rounded-lg px-4 text-xs font-bold transition sm:min-h-8 sm:flex-none ${
+              effectiveView === "map"
+                ? "bg-white text-slate-900 shadow-xs ring-1 ring-linen-300"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
           >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveView === "cards"}
-              onClick={() => setSeatingView("cards")}
-              className={`min-h-10 flex-1 rounded-lg px-4 text-xs font-bold transition sm:min-h-8 sm:flex-none ${
-                effectiveView === "cards"
-                  ? "bg-white text-slate-900 shadow-xs ring-1 ring-linen-300"
-                  : "text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              כרטיסים
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={effectiveView === "map"}
-              onClick={() => setSeatingView("map")}
-              className={`min-h-10 flex-1 rounded-lg px-4 text-xs font-bold transition sm:min-h-8 sm:flex-none ${
-                effectiveView === "map"
-                  ? "bg-white text-slate-900 shadow-xs ring-1 ring-linen-300"
-                  : "text-slate-500 hover:text-slate-800"
-              }`}
-            >
-              מפת אולם
-            </button>
-          </div>
-          {tables.length > 0 && (
-            <button
-              type="button"
-              onClick={() => window.print()}
-              title="הדפסת מפת האולם, רשימת שולחנות ורשימת א׳–ב׳ לדיילת (או שמירה כ־PDF)"
-              className="btn-secondary min-h-10 w-full justify-center gap-1.5 px-3.5 text-xs sm:min-h-8 sm:w-auto"
-            >
-              <Printer size={14} /> הדפסה / PDF
-            </button>
-          )}
+            מפת אולם
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={effectiveView === "cards"}
+            onClick={() => setSeatingView("cards")}
+            className={`min-h-10 flex-1 rounded-lg px-4 text-xs font-bold transition sm:min-h-8 sm:flex-none ${
+              effectiveView === "cards"
+                ? "bg-white text-slate-900 shadow-xs ring-1 ring-linen-300"
+                : "text-slate-500 hover:text-slate-800"
+            }`}
+          >
+            כרטיסים
+          </button>
         </div>
-      )}
-
-      {!canUseHallMap && tables.length > 0 && (
-        <div className="mb-3 flex justify-end">
+        {tables.length > 0 && (
           <button
             type="button"
             onClick={() => window.print()}
-            title="הדפסת רשימת שולחנות ורשימת א׳–ב׳ לדיילת (או שמירה כ־PDF)"
+            title="הדפסת מפת האולם, רשימת שולחנות ורשימת א׳–ב׳ לדיילת (או שמירה כ־PDF)"
             className="btn-secondary min-h-10 w-full justify-center gap-1.5 px-3.5 text-xs sm:min-h-8 sm:w-auto"
           >
             <Printer size={14} /> הדפסה / PDF
           </button>
-        </div>
-      )}
+        )}
+      </div>
 
       {canPushIplanSeating && (() => {
         const audit = seatingParityView?.audit || null;
@@ -7170,6 +7155,7 @@ function Seating({
           seatsUsed={seatsUsed}
           guestSeats={guestSeats}
           tableCapacity={tableCapacity}
+          summary={summary}
           seatingParityView={seatingParityView}
           onOpenAuditForTable={(tableNum) => {
             setIplanAuditTableNum(tableNum);

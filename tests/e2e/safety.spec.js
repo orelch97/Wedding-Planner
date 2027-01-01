@@ -869,6 +869,8 @@ test.describe("emulator isolation and account lifecycle", () => {
     await page.getByRole("button", { name: "אישרו הגעה", exact: true }).click();
 
     await navigateTo(page, "seating");
+    await expect(page.getByRole("tab", { name: "מפת אולם" })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: "כרטיסים" }).click();
     await expect(page.getByTestId("seating-rsvp-rule")).toContainText("רק מוזמנים בסטטוס “אישרו הגעה”");
     const tableName = `E2E table ${Date.now()}`;
     await page.getByRole("textbox", { name: "שם השולחן החדש" }).fill(tableName);
@@ -895,6 +897,7 @@ test.describe("emulator isolation and account lifecycle", () => {
       });
     });
     await navigateTo(page, "seating");
+    await page.getByRole("tab", { name: "כרטיסים" }).click();
     await expect(page.getByTestId("seating-rsvp-rule")).toBeVisible();
     await page.getByRole("button", { name: "פתיחת הסיור המודרך" }).click();
     const seatingTour = page.getByRole("dialog");
@@ -938,6 +941,7 @@ test.describe("emulator isolation and account lifecycle", () => {
       });
     });
     await navigateTo(page, "seating");
+    await page.getByRole("tab", { name: "כרטיסים" }).click();
     const tableName = `RSVP change ${Date.now()}`;
     await page.getByRole("textbox", { name: "שם השולחן החדש" }).fill(tableName);
     await page.locator('[data-tour="seating-add-table"]').getByRole("button").click();
@@ -954,6 +958,7 @@ test.describe("emulator isolation and account lifecycle", () => {
     await page.getByRole("button", { name: "לא מגיעים", exact: true }).click();
 
     await navigateTo(page, "seating");
+    await page.getByRole("tab", { name: "כרטיסים" }).click();
     const flagged = card.getByTestId("seating-unconfirmed-guest");
     await expect(flagged).toHaveCount(1);
     await expect(flagged).toContainText("Changed Mind");
@@ -995,6 +1000,7 @@ test.describe("emulator isolation and account lifecycle", () => {
       });
     });
     await navigateTo(page, "seating");
+    await page.getByRole("tab", { name: "כרטיסים" }).click();
     await expect(page.getByText("עדיין אין שולחנות", { exact: true })).toBeVisible();
 
     const standardName = `Standard ${Date.now()}`;

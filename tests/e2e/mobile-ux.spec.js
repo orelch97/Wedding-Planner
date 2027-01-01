@@ -134,6 +134,7 @@ test.describe("mobile UI/UX audit", () => {
       await page.getByRole("dialog", { name: "ניהול קטגוריות מוזמנים" }).getByRole("button", { name: "סגירה" }).click();
 
       await navigateTo(page, "seating");
+      await page.getByRole("tab", { name: "כרטיסים" }).click();
       await page.getByRole("button", { name: "שבץ מוזמן" }).first().click();
       const picker = page.getByRole("dialog", { name: /שיבוץ ל/ });
       await expect(picker).toBeVisible();
@@ -179,6 +180,7 @@ test.describe("mobile UI/UX audit", () => {
       }
 
       await navigateTo(page, "seating");
+      await page.getByRole("tab", { name: "כרטיסים" }).click();
       await page.getByRole("button", { name: "שבץ מוזמן" }).first().click();
       const picker = page.getByRole("dialog", { name: /שיבוץ ל/ });
       await expect(picker).toBeVisible();

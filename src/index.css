@@ -39,6 +39,11 @@ html {
   font-size: 15px;
 }
 
+html:fullscreen,
+html::backdrop {
+  background-color: #f7f5f1;
+}
+
 body {
   margin: 0;
   min-height: 100svh;

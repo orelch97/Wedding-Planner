@@ -1109,6 +1109,7 @@ test("iPlan RSVP approval supports attendingCount greater than seats (e.g. 2 sea
 
   // Verify Seating ("סידור הושבה") shows 4 places (not 2) in both the picker and the table card
   await navigateTo(page, "seating");
+  await page.getByRole("tab", { name: "כרטיסים" }).click();
   await page.getByRole("textbox", { name: "שם השולחן החדש" }).fill("שולחן בדיקת iPlan");
   await page.locator('[data-tour="seating-add-table"]').getByRole("button").click();
   const seatingCard = page.locator('[data-tour="seating-table-cards"] > div').filter({ hasText: "שולחן בדיקת iPlan" });

@@ -488,6 +488,7 @@ test("seating summary counts seats and a guest moves between tables in one step"
   await page.reload({ waitUntil: "domcontentloaded" });
   await expect(page.locator('[aria-label="מצב סנכרון: מסונכרן"]')).toBeVisible({ timeout: 30_000 });
   await navigateTo(page, "seating");
+  await page.getByRole("tab", { name: "כרטיסים" }).click();
 
   const summary = page.getByTestId("seating-summary");
   await expect(summary).toContainText("5מקומות מאושרים");
